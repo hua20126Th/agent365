@@ -1,6 +1,7 @@
 package server
 
 import (
+	"agent-365/backend/internal/user"
 	"errors"
 
 	"agent-365/backend/internal/config"
@@ -42,8 +43,22 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 
 	// All routes in this group require a valid Day 3 JWT.
 	authenticated := v1.Group("")
-	authenticated.Use(identity.AuthMiddleware([]byte(cfg.Auth.JWTSecret)))
+	authenticated.Use(
+		identity.AuthMiddleware([]byte(cfg.Auth.JWTSecret)),
+	)
+
+	// RBAC
+	rbacService := rbac.NewService(
+		rbac.NewRepository(db),
+	)
+
 	rbac.RegisterRoutes(authenticated, db)
 
+	// User Management
+	user.RegisterRoutes(
+		authenticated,
+		db,
+		rbacService,
+	)
 	return router, nil
 }
