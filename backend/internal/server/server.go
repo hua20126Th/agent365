@@ -1,0 +1,49 @@
+package server
+
+import (
+	"errors"
+
+	"agent-365/backend/internal/config"
+	"agent-365/backend/internal/handler"
+	"agent-365/backend/internal/identity"
+	"agent-365/backend/internal/middleware"
+	"agent-365/backend/internal/rbac"
+
+	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+	"gorm.io/gorm"
+)
+
+func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *redis.Client) (*gin.Engine, error) {
+	if cfg.App.Env == "production" {
+		gin.SetMode(gin.ReleaseMode)
+	} else {
+		gin.SetMode(gin.DebugMode)
+	}
+	if len(cfg.Auth.JWTSecret) < 32 {
+		return nil, errors.New("auth.jwt_secret must be at least 32 characters")
+	}
+
+	router := gin.New()
+	router.Use(middleware.RequestID(), middleware.Recovery(log), middleware.Logger(log))
+
+	health := handler.NewHealthHandler(db, redisClient)
+	router.GET("/health/live", health.Live)
+	router.GET("/health/ready", health.Ready)
+
+	v1 := router.Group("/api/v1")
+	v1.GET("/ping", func(c *gin.Context) {
+		c.JSON(200, gin.H{"message": "Agent 365 API is working"})
+	})
+	if err := identity.RegisterRoutes(v1, db, cfg.Auth.JWTSecret); err != nil {
+		return nil, err
+	}
+
+	// All routes in this group require a valid Day 3 JWT.
+	authenticated := v1.Group("")
+	authenticated.Use(identity.AuthMiddleware([]byte(cfg.Auth.JWTSecret)))
+	rbac.RegisterRoutes(authenticated, db)
+
+	return router, nil
+}
