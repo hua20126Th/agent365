@@ -1,6 +1,9 @@
 package server
 
 import (
+	"agent-365/backend/internal/department"
+	"agent-365/backend/internal/invitation"
+	"agent-365/backend/internal/modelcenter"
 	"agent-365/backend/internal/user"
 	"errors"
 
@@ -55,10 +58,16 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 	rbac.RegisterRoutes(authenticated, db)
 
 	// User Management
-	user.RegisterRoutes(
-		authenticated,
-		db,
-		rbacService,
-	)
+	user.RegisterRoutes(authenticated, db, rbacService)
+
+	// Invitation Management
+	invitation.RegisterRoutes(authenticated, db, rbacService)
+
+	department.RegisterRoutes(authenticated, db, rbacService)
+
+	// Model Center
+	if err := modelcenter.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
+		return nil, err
+	}
 	return router, nil
 }

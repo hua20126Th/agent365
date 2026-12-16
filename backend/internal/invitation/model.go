@@ -76,7 +76,7 @@ type InvitationDetail struct {
 	InvitationListItem
 	AcceptedUserID *uint64       `json:"accepted_user_id"`
 	AcceptedAt     *time.Time    `json:"accepted_at"`
-	Roles          []RoleSummary `json:"roles"`
+	Roles          []RoleSummary `json:"roles" gorm:"-"`
 }
 
 type ListInvitationsParams struct {
