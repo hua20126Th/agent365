@@ -10,6 +10,7 @@ import (
 	"agent-365/backend/internal/config"
 	"agent-365/backend/internal/handler"
 	"agent-365/backend/internal/identity"
+	"agent-365/backend/internal/knowledge"
 	"agent-365/backend/internal/middleware"
 	"agent-365/backend/internal/rbac"
 
@@ -69,5 +70,6 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 	if err := modelcenter.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
 		return nil, err
 	}
+	knowledge.RegisterRoutes(authenticated, db)
 	return router, nil
 }
