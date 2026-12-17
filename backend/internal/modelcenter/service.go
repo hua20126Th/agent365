@@ -296,21 +296,14 @@ func (s *Service) GetModel(
 	return s.repo.GetModel(ctx, tenantID, modelID)
 }
 
-func (s *Service) GetDefaultModel(
-	ctx context.Context,
-	tenantID uint64,
-	modelType string,
-) (*Model, error) {
+func (s *Service) GetDefaultModel(ctx context.Context, tenantID uint64, modelType string) (*Model, error) {
 	if tenantID == 0 || !validModelType(modelType) {
 		return nil, ErrInvalidInput
 	}
 	return s.repo.GetDefaultModel(ctx, tenantID, modelType)
 }
 
-func (s *Service) UpdateModel(
-	ctx context.Context,
-	input UpdateModelInput,
-) error {
+func (s *Service) UpdateModel(ctx context.Context, input UpdateModelInput) error {
 	if input.TenantID == 0 || input.ID == 0 {
 		return ErrInvalidInput
 	}
@@ -379,10 +372,7 @@ func (s *Service) UpdateModel(
 	return s.repo.UpdateModel(ctx, input.TenantID, input.ID, updates)
 }
 
-func (s *Service) DeleteModel(
-	ctx context.Context,
-	tenantID, modelID uint64,
-) error {
+func (s *Service) DeleteModel(ctx context.Context, tenantID, modelID uint64) error {
 	if tenantID == 0 || modelID == 0 {
 		return ErrInvalidInput
 	}

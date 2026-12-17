@@ -22,6 +22,8 @@ func RegisterRoutes(
 	repo := NewRepository(db)
 	service := NewService(repo, cipher)
 	handler := NewHandler(service)
+	chatHandler := NewChatHandler(service)
+	embeddingHandler := NewEmbeddingHandler(service)
 	routes := authenticated.Group("/model-center")
 
 	// Provider
@@ -62,6 +64,23 @@ func RegisterRoutes(
 	)
 	routes.DELETE("/models/:id", middleware.Permission(checker, "model:delete"),
 		handler.DeleteModel,
+	)
+
+	// Model Runtime
+	routes.POST("/chat/completions", middleware.Permission(checker, "model:invoke"),
+		chatHandler.Complete,
+	)
+
+	routes.POST("/chat/stream", middleware.Permission(checker, "model:invoke"),
+		chatHandler.Stream,
+	)
+
+	routes.POST("/models/:id/test", middleware.Permission(checker, "model:invoke"),
+		chatHandler.TestModel,
+	)
+
+	routes.POST("/embeddings", middleware.Permission(checker, "model:invoke"),
+		embeddingHandler.Embed,
 	)
 
 	return nil
