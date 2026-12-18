@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"mime"
@@ -72,37 +73,64 @@ func (h *DocumentHandler) Upload(c *gin.Context) {
 	}
 	defer file.Close()
 
-	header := make([]byte, 512)
-	n, readErr := file.Read(header)
-	if readErr != nil && readErr != io.EOF {
-		fail(c, http.StatusBadRequest, "文件读取失败")
-		return
-	}
-
-	header = header[:n]
-
 	switch ext {
 	case ".pdf":
-		if !strings.HasPrefix(string(header), "%PDF-") {
+		header := make([]byte, 512)
+		n, readErr := io.ReadFull(file, header)
+
+		if readErr != nil &&
+			readErr != io.EOF &&
+			readErr != io.ErrUnexpectedEOF {
+			fail(c, http.StatusBadRequest, "文件读取失败")
+			return
+		}
+
+		header = header[:n]
+
+		if !bytes.HasPrefix(header, []byte("%PDF-")) {
 			fail(c, http.StatusBadRequest, "PDF 文件格式不正确")
 			return
 		}
 
 	case ".docx":
-		if len(header) < 4 ||
-			header[0] != 'P' || header[1] != 'K' {
+		header := make([]byte, 4)
+		n, readErr := io.ReadFull(file, header)
+
+		if readErr != nil || n != 4 ||
+			!bytes.Equal(header, []byte{'P', 'K', 3, 4}) {
 			fail(c, http.StatusBadRequest, "DOCX 文件格式不正确")
 			return
 		}
 
 	case ".txt", ".md":
-		if !utf8.Valid(header) || strings.ContainsRune(string(header), '\x00') {
+		// 读取完整文本文件
+		content, readErr := io.ReadAll(file)
+		if readErr != nil {
+			fail(c, http.StatusBadRequest, "文件读取失败")
+			return
+		}
+
+		// 移除 UTF-8 BOM
+		content = bytes.TrimPrefix(
+			content,
+			[]byte{0xEF, 0xBB, 0xBF},
+		)
+
+		// 校验 UTF-8 编码和空字节
+		if !utf8.Valid(content) ||
+			bytes.IndexByte(content, 0) >= 0 {
 			fail(c, http.StatusBadRequest, "文本文件编码不正确")
 			return
 		}
 
 	default:
 		fail(c, http.StatusBadRequest, "只支持 PDF、DOCX、TXT、MD")
+		return
+	}
+
+	// 重要：重新定位到文件开头，保证 Service 能读取完整文件
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		fail(c, http.StatusInternalServerError, "文件读取失败")
 		return
 	}
 
