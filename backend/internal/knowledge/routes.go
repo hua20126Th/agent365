@@ -41,11 +41,18 @@ func RegisterRoutes(
 		group.PATCH("/:id/status", handler.UpdateStatus)
 		group.DELETE("/:id", handler.Delete)
 
+		// 文档解析与 Chunk 管理
+		processingService := NewDocumentProcessingService(db, storage)
+		processingHandler := NewDocumentProcessingHandler(
+			processingService,
+			ResolveTenantID,
+		)
+
 		// 文档管理
-		group.POST("/:id/documents", documentHandler.Upload)
-		group.GET("/:id/documents", documentHandler.List)
-		group.GET("/:id/documents/:document_id", documentHandler.Get)
-		group.GET("/:id/documents/:document_id/download", documentHandler.Download)
-		group.DELETE("/:id/documents/:document_id", documentHandler.Delete)
+		group.POST("/:id/documents", processingHandler.Upload)
+		group.GET("/:id/documents", processingHandler.List)
+		group.GET("/:id/documents/:document_id", processingHandler.Get)
+		group.GET("/:id/documents/:document_id/download", processingHandler.Download)
+		group.DELETE("/:id/documents/:document_id", processingHandler.Delete)
 	}
 }

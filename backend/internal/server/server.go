@@ -70,6 +70,44 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 	if err := modelcenter.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
 		return nil, err
 	}
+
 	knowledge.RegisterRoutes(authenticated, db)
+
+	// 使用模块二现有的存储实例
+	storage := knowledge.NewLocalStorage("./storage/knowledge")
+
+	// 初始化文档解析服务
+	processingService := knowledge.NewDocumentProcessingService(
+		db,
+		storage,
+	)
+
+	// 创建租户身份解析器
+	tenantResolver := func(c *gin.Context) (uint64, error) {
+		value, exists := c.Get("tenant_id")
+		if !exists {
+			return 0, errors.New("tenant_id not found")
+		}
+
+		tenantID, ok := value.(uint64)
+		if !ok || tenantID == 0 {
+			return 0, errors.New("invalid tenant_id")
+		}
+
+		return tenantID, nil
+	}
+
+	// 初始化 Handler
+	processingHandler := knowledge.NewDocumentProcessingHandler(
+		processingService,
+		tenantResolver,
+	)
+
+	// 注册解析路由
+	knowledge.RegisterDocumentProcessingRoutes(
+		v1,
+		processingHandler,
+	)
+
 	return router, nil
 }
