@@ -9,8 +9,6 @@ import (
 	"log"
 	"path/filepath"
 	"strings"
-
-	"gorm.io/gorm"
 )
 
 const MaxDocumentSize int64 = 20 * 1024 * 1024
@@ -87,7 +85,7 @@ func (s *DocumentService) Upload(
 		KnowledgeBaseID: kbID,
 		Filename:        filepath.Base(filename),
 		FileType:        strings.TrimPrefix(ext, "."),
-		FileSize:        size,
+		FileSize:        uint64(size),
 		FileURL:         key,
 		FileHash:        hash,
 		Status:          0,
@@ -170,5 +168,3 @@ func (s *DocumentService) Delete(
 
 	return nil
 }
-
-var _ = gorm.ErrRecordNotFound

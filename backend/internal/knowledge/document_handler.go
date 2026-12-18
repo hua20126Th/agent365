@@ -134,11 +134,6 @@ func (h *DocumentHandler) Upload(c *gin.Context) {
 		return
 	}
 
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		fail(c, http.StatusInternalServerError, "文件读取失败")
-		return
-	}
-
 	doc, err := h.service.Upload(
 		c.Request.Context(),
 		tenantID,
@@ -294,7 +289,7 @@ func (h *DocumentHandler) Download(c *gin.Context) {
 
 	c.DataFromReader(
 		http.StatusOK,
-		doc.FileSize,
+		int64(doc.FileSize),
 		contentType,
 		reader,
 		map[string]string{

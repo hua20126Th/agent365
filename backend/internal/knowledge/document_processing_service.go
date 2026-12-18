@@ -7,6 +7,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var ErrDocumentProcessing = errors.New("document is already processing")
+
 type DocumentProcessingService struct {
 	documents *DocumentRepository
 	knowledge *Repository
@@ -61,7 +63,7 @@ func (s *DocumentProcessingService) ParseDocument(
 	}
 
 	if doc.Status == DocumentStatusProcessing {
-		return errors.New("document is already processing")
+		return ErrDocumentProcessing
 	}
 
 	source := DocumentSource{
@@ -90,7 +92,7 @@ func (s *DocumentProcessingService) ReparseDocument(
 	}
 
 	if doc.Status == DocumentStatusProcessing {
-		return errors.New("document is already processing")
+		return ErrDocumentProcessing
 	}
 
 	return s.ParseDocument(ctx, tenantID, kbID, documentID)

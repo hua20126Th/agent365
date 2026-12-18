@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -29,12 +30,12 @@ func NewDocumentProcessingHandler(
 func (h *DocumentProcessingHandler) parseIDs(
 	c *gin.Context,
 ) (uint64, uint64, uint64, error) {
-	kbID, err := strconv.ParseUint(c.Param("kb_id"), 10, 64)
+	kbID, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || kbID == 0 {
 		return 0, 0, 0, errors.New("invalid knowledge base ID")
 	}
 
-	documentID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	documentID, err := strconv.ParseUint(c.Param("document_id"), 10, 64)
 	if err != nil || documentID == 0 {
 		return 0, 0, 0, errors.New("invalid document ID")
 	}
@@ -55,16 +56,17 @@ func writeProcessingError(c *gin.Context, err error) {
 			"message": "document or knowledge base not found",
 		})
 
-	case err.Error() == "document is already processing":
+	case errors.Is(err, ErrDocumentProcessing):
 		c.JSON(http.StatusConflict, gin.H{
 			"code":    409,
 			"message": err.Error(),
 		})
 
 	default:
+		log.Printf("document processing failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
-			"message": err.Error(),
+			"message": "文档处理失败，请查看服务端日志",
 		})
 	}
 }
@@ -73,9 +75,11 @@ func writeProcessingError(c *gin.Context, err error) {
 func (h *DocumentProcessingHandler) Parse(c *gin.Context) {
 	tenantID, kbID, documentID, err := h.parseIDs(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code": 400, "message": err.Error(),
-		})
+		status := http.StatusBadRequest
+		if err.Error() == "unauthorized tenant" {
+			status = http.StatusUnauthorized
+		}
+		c.JSON(status, gin.H{"code": status, "message": err.Error()})
 		return
 	}
 
@@ -104,9 +108,11 @@ func (h *DocumentProcessingHandler) Parse(c *gin.Context) {
 func (h *DocumentProcessingHandler) Reparse(c *gin.Context) {
 	tenantID, kbID, documentID, err := h.parseIDs(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code": 400, "message": err.Error(),
-		})
+		status := http.StatusBadRequest
+		if err.Error() == "unauthorized tenant" {
+			status = http.StatusUnauthorized
+		}
+		c.JSON(status, gin.H{"code": status, "message": err.Error()})
 		return
 	}
 
@@ -135,14 +141,23 @@ func (h *DocumentProcessingHandler) Reparse(c *gin.Context) {
 func (h *DocumentProcessingHandler) ListChunks(c *gin.Context) {
 	tenantID, kbID, documentID, err := h.parseIDs(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code": 400, "message": err.Error(),
-		})
+		status := http.StatusBadRequest
+		if err.Error() == "unauthorized tenant" {
+			status = http.StatusUnauthorized
+		}
+		c.JSON(status, gin.H{"code": status, "message": err.Error()})
 		return
 	}
 
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("page_size", "20"))
+
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 20
+	}
 
 	chunks, total, err := h.service.ListChunks(
 		c.Request.Context(),
@@ -172,9 +187,11 @@ func (h *DocumentProcessingHandler) ListChunks(c *gin.Context) {
 func (h *DocumentProcessingHandler) GetParseStatus(c *gin.Context) {
 	tenantID, kbID, documentID, err := h.parseIDs(c)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code": 400, "message": err.Error(),
-		})
+		status := http.StatusBadRequest
+		if err.Error() == "unauthorized tenant" {
+			status = http.StatusUnauthorized
+		}
+		c.JSON(status, gin.H{"code": status, "message": err.Error()})
 		return
 	}
 

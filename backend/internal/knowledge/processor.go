@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"unicode/utf8"
 )
 
@@ -71,7 +70,7 @@ func (p *DocumentProcessor) Process(
 		ctx,
 		doc.TenantID,
 		doc.ID,
-		1,
+		DocumentStatusProcessing,
 		"",
 	); err != nil {
 		return fmt.Errorf("update processing status: %w", err)
@@ -82,7 +81,7 @@ func (p *DocumentProcessor) Process(
 			ctx,
 			doc.TenantID,
 			doc.ID,
-			3,
+			DocumentStatusFailed,
 			err.Error(),
 		)
 
@@ -101,7 +100,7 @@ func (p *DocumentProcessor) Process(
 		ctx,
 		doc.TenantID,
 		doc.ID,
-		2,
+		DocumentStatusCompleted,
 		"",
 	); err != nil {
 		return fmt.Errorf("update completed status: %w", err)
@@ -188,6 +187,3 @@ func (p *DocumentProcessor) processContent(
 
 	return nil
 }
-
-// 确保读取器接口与标准库兼容
-var _ io.ReadCloser = (io.ReadCloser)(nil)

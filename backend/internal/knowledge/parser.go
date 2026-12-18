@@ -48,3 +48,8 @@ func (r *ParserRegistry) Get(filename string) (Parser, error) {
 
 	return parser, nil
 }
+
+// NewDefaultParserRegistry 注册内置 PDF、DOCX、TXT/Markdown 解析器。
+func NewDefaultParserRegistry() *ParserRegistry {
+	return NewParserRegistry(NewPDFParser(), NewDOCXParser(), NewTextParser())
+}

@@ -2,6 +2,8 @@ package knowledge
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -60,11 +62,11 @@ func (s *Service) Create(
 	collection := strings.TrimSpace(req.VectorCollection)
 
 	if collection == "" {
-		collection = fmt.Sprintf(
-			"kb_t%d_%d",
-			tenantID,
-			userID,
-		)
+		suffix := make([]byte, 4)
+		if _, err := rand.Read(suffix); err != nil {
+			return nil, err
+		}
+		collection = fmt.Sprintf("kb_t%d_%s", tenantID, hex.EncodeToString(suffix))
 	}
 
 	if !collectionPattern.MatchString(collection) {
