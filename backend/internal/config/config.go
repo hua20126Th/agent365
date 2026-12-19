@@ -15,6 +15,16 @@ type Config struct {
 	Log      LogConfig      `mapstructure:"log"`
 	Auth     AuthConfig     `mapstructure:"auth"`
 	Security SecurityConfig `mapstructure:"security"`
+	Qdrant   QdrantConfig   `mapstructure:"qdrant"`
+}
+
+type QdrantConfig struct {
+	URL            string `mapstructure:"url"`
+	Collection     string `mapstructure:"collection"`
+	APIKey         string `mapstructure:"api_key"`
+	TimeoutSeconds int    `mapstructure:"timeout_seconds"`
+	VectorSize     int    `mapstructure:"vector_size"`
+	Distance       string `mapstructure:"distance"`
 }
 
 type SecurityConfig struct {
@@ -145,6 +155,22 @@ func (c *Config) Validate() error {
 	}
 	if c.Redis.PoolSize <= 0 {
 		c.Redis.PoolSize = 20
+	}
+
+	if c.Qdrant.URL == "" {
+		c.Qdrant.URL = "http://127.0.0.1:6333"
+	}
+	if c.Qdrant.Collection == "" {
+		c.Qdrant.Collection = "agent365_chunks"
+	}
+	if c.Qdrant.TimeoutSeconds <= 0 {
+		c.Qdrant.TimeoutSeconds = 10
+	}
+	if c.Qdrant.VectorSize <= 0 {
+		c.Qdrant.VectorSize = 1024
+	}
+	if c.Qdrant.Distance == "" {
+		c.Qdrant.Distance = "Cosine"
 	}
 	return nil
 }

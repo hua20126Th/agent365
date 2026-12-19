@@ -5,13 +5,16 @@ import (
 	"agent-365/backend/internal/invitation"
 	"agent-365/backend/internal/modelcenter"
 	"agent-365/backend/internal/user"
+	"context"
 	"errors"
+	"time"
 
 	"agent-365/backend/internal/config"
 	"agent-365/backend/internal/handler"
 	"agent-365/backend/internal/identity"
 	"agent-365/backend/internal/knowledge"
 	"agent-365/backend/internal/middleware"
+	"agent-365/backend/internal/qdrant"
 	"agent-365/backend/internal/rbac"
 
 	"github.com/gin-gonic/gin"
@@ -71,43 +74,89 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 		return nil, err
 	}
 
-	knowledge.RegisterRoutes(authenticated, db)
-
-	// 使用模块二现有的存储实例
-	storage := knowledge.NewLocalStorage("./storage/knowledge")
-
-	// 初始化文档解析服务
-	processingService := knowledge.NewDocumentProcessingService(
-		db,
-		storage,
-	)
-
-	// 创建租户身份解析器
-	tenantResolver := func(c *gin.Context) (uint64, error) {
-		value, exists := c.Get("tenant_id")
-		if !exists {
-			return 0, errors.New("tenant_id not found")
-		}
-
-		tenantID, ok := value.(uint64)
-		if !ok || tenantID == 0 {
-			return 0, errors.New("invalid tenant_id")
-		}
-
-		return tenantID, nil
+	// Qdrant Client
+	qdrantClient, err := qdrant.NewClient(qdrant.Config{
+		URL:        cfg.Qdrant.URL,
+		Collection: cfg.Qdrant.Collection,
+		APIKey:     cfg.Qdrant.APIKey,
+		Timeout:    time.Duration(cfg.Qdrant.TimeoutSeconds) * time.Second,
+		VectorSize: cfg.Qdrant.VectorSize,
+		Distance:   cfg.Qdrant.Distance,
+	})
+	if err != nil {
+		return nil, err
 	}
 
-	// 初始化 Handler
-	processingHandler := knowledge.NewDocumentProcessingHandler(
-		processingService,
-		tenantResolver,
+	// 确保 Collection 存在且配置正确。
+	qdrantCtx, cancel := context.WithTimeout(
+		context.Background(),
+		15*time.Second,
+	)
+	defer cancel()
+
+	if err := qdrantClient.EnsureCollection(qdrantCtx); err != nil {
+		return nil, err
+	}
+
+	// 构造现有模型中心 Runtime。
+	// 使用现有租户 Provider 配置、加密 API Key 和默认 Embedding 模型。
+	cipher, err := modelcenter.NewAESGCMFromConfig(cfg.Security)
+	if err != nil {
+		return nil, err
+	}
+
+	modelService := modelcenter.NewService(
+		modelcenter.NewRepository(db),
+		cipher,
 	)
 
-	// 注册解析路由
-	knowledge.RegisterDocumentProcessingRoutes(
-		v1,
-		processingHandler,
+	embeddingRuntime := modelcenter.NewEmbeddingRuntimeService(modelService)
+
+	// 将 Runtime 适配为知识库模块使用的 EmbeddingFunc。
+	embeddingFunc := func(
+		ctx context.Context,
+		tenantID uint64,
+		modelID uint64,
+		texts []string,
+	) ([][]float64, error) {
+		response, err := embeddingRuntime.Embed(
+			ctx,
+			tenantID,
+			modelcenter.EmbeddingInput{
+				ModelID: modelID,
+				Input:   texts,
+			},
+		)
+		if err != nil {
+			return nil, err
+		}
+
+		return response.Vectors, nil
+	}
+
+	// 创建向量化服务。
+	vectorizationService := knowledge.NewVectorizationService(
+		db,
+		qdrantClient,
+		embeddingFunc,
 	)
 
+	// 创建 Chunk Repository。
+	chunkRepo := knowledge.NewChunkRepository(db)
+
+	// 创建向量检索服务。
+	retrievalService := knowledge.NewRetrievalService(
+		chunkRepo,
+		qdrantClient,
+		embeddingFunc,
+	)
+
+	// 注册知识库路由，保留原有功能。
+	knowledge.RegisterRoutesWithRetrieval(
+		authenticated,
+		db,
+		vectorizationService,
+		retrievalService,
+	)
 	return router, nil
 }
