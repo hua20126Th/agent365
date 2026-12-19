@@ -1,0 +1,56 @@
+app:
+  name: agent-365
+  env: development
+  version: 1.0.0
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  read_timeout: 15
+  write_timeout: 30
+  shutdown_timeout: 10
+
+modelcenter:
+  embedding:
+    provider: bge
+    base_url: "http://127.0.0.1:8000"
+    api_key: ""
+    timeout: 180
+    dimension: 1024
+    batch_size: 32
+
+mysql:
+  host: gz-cynosdbmysql-grp-kn8bevx3.sql.tencentcdb.com
+  port: 21058
+  username: root
+  password: 573909thA
+  database: agent365
+  charset: utf8mb4
+  max_idle_conns: 10
+  max_open_conns: 50
+  conn_max_lifetime: 3600
+
+redis:
+  host: 127.0.0.1
+  port: 6379
+  password: ""
+  db: 0
+  pool_size: 20
+
+auth:
+  jwt_secret: "pwmuse3Bde3BGEbYqtqyEUzW3ry8jKFcaPH17fRmTmqE7MDr05Lwj95uruRKrr168168"
+
+log:
+  level: debug
+  encoding: json
+
+security:
+  encryption_key: "lSuR+HTY36nCkhS7flIFFhYzyFEhLk97VEI7ZvpXZlE="
+
+qdrant:
+  url: "http://127.0.0.1:6333"
+  collection: "agent365_chunks"
+  api_key: ""
+  timeout_seconds: 10
+  vector_size: 1024
+  distance: "Cosine"
