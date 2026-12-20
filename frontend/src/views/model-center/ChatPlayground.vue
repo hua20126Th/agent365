@@ -11,6 +11,8 @@ import {
     Refresh,
 } from '@element-plus/icons-vue'
 
+import MarkdownMessage from '@/components/MarkdownMessage.vue'
+
 import {
     getModelListApi,
     createChatSessionApi,
@@ -82,8 +84,6 @@ const selectedModel = computed(() =>
 const activeSession = computed(() =>
     sessions.value.find(item => item.id === activeSessionId.value),
 )
-
-const totalMessages = computed(() => messages.value.length)
 
 const sessionTotalTokens = computed(() =>
     activeSession.value?.total_tokens ?? 0,
@@ -495,36 +495,6 @@ function stopGeneration() {
     controller?.abort()
 }
 
-/**
- * 清空当前页面消息
- *
- * 已保存的数据库会话不在这里删除。
- */
-async function clearMessages() {
-    if (sending.value) {
-        ElMessage.warning('请先停止当前生成')
-        return
-    }
-
-    if (messages.value.length === 0) return
-
-    try {
-        await ElMessageBox.confirm(
-            '确定离开当前对话并新建一个对话吗？原会话记录仍会保留。',
-            '新建对话',
-            {
-                type: 'warning',
-                confirmButtonText: '新建',
-                cancelButtonText: '取消',
-            },
-        )
-
-        newChat()
-    } catch {
-        // 用户取消
-    }
-}
-
 // ==================== 页面辅助 ====================
 
 function handleEnter(event: KeyboardEvent) {
@@ -816,7 +786,12 @@ onMounted(async () => {
                                         'message-error': message.error,
                                     }"
                                 >
-                                    <pre>{{ message.content }}</pre>
+                                    <MarkdownMessage
+                                        v-if="message.role === 'assistant' && !message.error"
+                                        :content="message.content"
+                                    />
+
+                                    <pre v-else>{{ message.content }}</pre>
 
                                     <span
                                         v-if="message.loading"
