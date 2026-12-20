@@ -66,3 +66,58 @@ export interface UpdateModelRequest {
     is_default?: boolean
     status?: 0 | 1
 }
+
+export interface ChatSessionItem {
+    id: number
+    tenant_id: number
+    user_id: number
+    title: string
+    model_id: number
+    model_name: string
+    total_prompt_tokens: number
+    total_completion_tokens: number
+    total_tokens: number
+    message_count: number
+    last_message_at: string | null
+    created_at: string
+    updated_at: string
+}
+
+export interface ChatMessageRecord {
+    id: number
+    tenant_id: number
+    session_id: number
+    sequence_no: number
+    role: 'system' | 'user' | 'assistant'
+    content: string
+    model_id: number
+    prompt_tokens: number
+    completion_tokens: number
+    total_tokens: number
+    usage_source: string
+    status: number
+    created_at: string
+}
+
+export interface ChatSessionDetail {
+    session: ChatSessionItem
+    messages: ChatMessageRecord[]
+}
+
+export interface CreateChatSessionRequest {
+    model_id: number
+    title?: string
+}
+
+export interface SessionChatRequest {
+    content: string
+    temperature?: number
+    max_tokens?: number
+}
+
+export interface ChatUsage {
+    prompt_tokens: number
+    completion_tokens: number
+    total_tokens: number
+    usage_source: 'provider' | 'unavailable' | string
+}

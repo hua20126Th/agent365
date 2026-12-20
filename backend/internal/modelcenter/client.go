@@ -24,12 +24,23 @@ type ChatMessage struct {
 	Content string `json:"content"`
 }
 
+type ChatUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+type ChatStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type ChatCompletionRequest struct {
-	Model       string        `json:"model"`
-	Messages    []ChatMessage `json:"messages"`
-	Temperature *float64      `json:"temperature,omitempty"`
-	MaxTokens   uint32        `json:"max_tokens,omitempty"`
-	Stream      bool          `json:"stream,omitempty"`
+	Model         string             `json:"model"`
+	Messages      []ChatMessage      `json:"messages"`
+	Temperature   *float64           `json:"temperature,omitempty"`
+	MaxTokens     uint32             `json:"max_tokens,omitempty"`
+	Stream        bool               `json:"stream,omitempty"`
+	StreamOptions *ChatStreamOptions `json:"stream_options,omitempty"`
 }
 
 type ChatCompletionResponse struct {
@@ -43,11 +54,7 @@ type ChatCompletionResponse struct {
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-	} `json:"usage"`
+	Usage ChatUsage `json:"usage"`
 }
 
 type OpenAIClient struct {
@@ -134,6 +141,7 @@ func (cl *OpenAIClient) Complete(
 	input ChatCompletionRequest,
 ) (*ChatCompletionResponse, error) {
 	input.Stream = false
+	input.StreamOptions = nil
 
 	req, err := cl.newRequest(ctx, baseURL, apiKey, input)
 	if err != nil {
@@ -167,8 +175,7 @@ func (cl *OpenAIClient) Complete(
 	return &result, nil
 }
 
-// Stream 逐段读取 SSE 内容。
-// onContent 只接收模型生成的文本，不接收供应商原始响应。
+// Stream 保留旧接口，兼容已有调用。
 func (cl *OpenAIClient) Stream(
 	ctx context.Context,
 	baseURL string,
@@ -176,7 +183,30 @@ func (cl *OpenAIClient) Stream(
 	input ChatCompletionRequest,
 	onContent func(string) error,
 ) error {
+	return cl.StreamWithUsage(
+		ctx,
+		baseURL,
+		apiKey,
+		input,
+		onContent,
+		nil,
+	)
+}
+
+// StreamWithUsage 同时接收文本增量和供应商返回的 Token 用量。
+// 如果供应商不返回 usage，不会自行估算。
+func (cl *OpenAIClient) StreamWithUsage(
+	ctx context.Context,
+	baseURL string,
+	apiKey string,
+	input ChatCompletionRequest,
+	onContent func(string) error,
+	onUsage func(ChatUsage) error,
+) error {
 	input.Stream = true
+	input.StreamOptions = &ChatStreamOptions{
+		IncludeUsage: true,
+	}
 
 	req, err := cl.newRequest(ctx, baseURL, apiKey, input)
 	if err != nil {
@@ -214,6 +244,7 @@ func (cl *OpenAIClient) Stream(
 					Content string `json:"content"`
 				} `json:"delta"`
 			} `json:"choices"`
+			Usage *ChatUsage `json:"usage"`
 		}
 
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
@@ -221,13 +252,33 @@ func (cl *OpenAIClient) Stream(
 		}
 
 		for _, choice := range chunk.Choices {
-			if choice.Delta.Content != "" {
+			if choice.Delta.Content == "" {
+				continue
+			}
+
+			if onContent != nil {
 				if err := onContent(choice.Delta.Content); err != nil {
 					return err
 				}
 			}
 		}
+
+		if chunk.Usage != nil && onUsage != nil {
+			if chunk.Usage.PromptTokens < 0 ||
+				chunk.Usage.CompletionTokens < 0 ||
+				chunk.Usage.TotalTokens < 0 {
+				return ErrUpstreamFailed
+			}
+
+			if err := onUsage(*chunk.Usage); err != nil {
+				return err
+			}
+		}
 	}
 
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+
+	return nil
 }

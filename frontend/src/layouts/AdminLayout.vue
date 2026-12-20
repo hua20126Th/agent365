@@ -9,6 +9,9 @@ import { useTenantStore } from '@/stores/tenant'
 const router = useRouter()
 const userStore = useUserStore()
 const tenantStore = useTenantStore()
+const canInvokeModel = computed(() =>
+  userStore.hasPermission('model:invoke'),
+)
 
 const collapsed = ref(false)
 
@@ -133,6 +136,13 @@ function handleLogout() {
               index="/model-center"
             >
               模型中心
+            </el-menu-item>
+
+            <el-menu-item
+              v-if="canInvokeModel"
+              index="/model-center/playground"
+            >
+              对话工作台
             </el-menu-item>
 
             <el-menu-item

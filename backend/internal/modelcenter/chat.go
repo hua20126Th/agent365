@@ -138,11 +138,29 @@ func (s *ChatService) Complete(
 	}, nil
 }
 
+// Stream 保留旧接口。
 func (s *ChatService) Stream(
 	ctx context.Context,
 	tenantID uint64,
 	input ChatInput,
 	onContent func(string) error,
+) error {
+	return s.StreamWithUsage(
+		ctx,
+		tenantID,
+		input,
+		onContent,
+		nil,
+	)
+}
+
+// StreamWithUsage 支持接收模型供应商的真实 Token 使用量。
+func (s *ChatService) StreamWithUsage(
+	ctx context.Context,
+	tenantID uint64,
+	input ChatInput,
+	onContent func(string) error,
+	onUsage func(ChatUsage) error,
 ) error {
 	model, provider, apiKey, err := s.prepare(ctx, tenantID, input)
 	if err != nil {
@@ -153,7 +171,7 @@ func (s *ChatService) Stream(
 		return ErrInvalidInput
 	}
 
-	return s.client.Stream(
+	return s.client.StreamWithUsage(
 		ctx,
 		provider.BaseURL,
 		apiKey,
@@ -164,5 +182,6 @@ func (s *ChatService) Stream(
 			MaxTokens:   input.MaxTokens,
 		},
 		onContent,
+		onUsage,
 	)
 }

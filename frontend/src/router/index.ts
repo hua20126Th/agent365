@@ -10,6 +10,7 @@ import Register from '@/views/auth/Register.vue'
 import Dashboard from '@/views/dashboard/Index.vue'
 import Providers from '@/views/model-center/Providers.vue'
 import Models from '@/views/model-center/Models.vue'
+import ChatPlayground from '@/views/model-center/ChatPlayground.vue'
 
 import { useUserStore } from '@/stores/user'
 
@@ -186,6 +187,15 @@ const router = createRouter({
                     meta: {
                         title: '角色管理',
                         permission: 'role:read',
+                    },
+                },
+                {
+                    path: 'model-center/playground',
+                    name: 'ChatPlayground',
+                    component: ChatPlayground,
+                    meta: {
+                        title: '对话工作台',
+                        permission: 'model:invoke',
                     },
                 },
             ],

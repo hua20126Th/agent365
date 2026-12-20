@@ -23,6 +23,8 @@ func RegisterRoutes(
 	service := NewService(repo, cipher)
 	handler := NewHandler(service)
 	chatHandler := NewChatHandler(service)
+	chatHistoryHandler := NewChatHistoryHandler(db)
+	chatSessionHandler := NewChatSessionHandler(db, service)
 	embeddingHandler := NewEmbeddingHandler(service)
 	routes := authenticated.Group("/model-center")
 
@@ -81,6 +83,37 @@ func RegisterRoutes(
 
 	routes.POST("/embeddings", middleware.Permission(checker, "model:invoke"),
 		embeddingHandler.Embed,
+	)
+
+	// Chat History
+	routes.POST(
+		"/chat/sessions",
+		middleware.Permission(checker, "model:invoke"),
+		chatHistoryHandler.Create,
+	)
+
+	routes.GET(
+		"/chat/sessions",
+		middleware.Permission(checker, "model:invoke"),
+		chatHistoryHandler.List,
+	)
+
+	routes.GET(
+		"/chat/sessions/:id",
+		middleware.Permission(checker, "model:invoke"),
+		chatHistoryHandler.Get,
+	)
+
+	routes.DELETE(
+		"/chat/sessions/:id",
+		middleware.Permission(checker, "model:invoke"),
+		chatHistoryHandler.Delete,
+	)
+
+	routes.POST(
+		"/chat/sessions/:id/stream",
+		middleware.Permission(checker, "model:invoke"),
+		chatSessionHandler.Stream,
 	)
 
 	return nil
