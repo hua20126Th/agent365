@@ -71,6 +71,21 @@ func (s *Service) DeleteRole(ctx context.Context, tenantID, roleID uint64) error
 func (s *Service) ListPermissions(ctx context.Context) ([]Permission, error) {
 	return s.repo.ListPermissions(ctx)
 }
+
+// ListRolePermissionIDs 查询角色已分配的权限 ID
+func (s *Service) ListRolePermissionIDs(
+	ctx context.Context,
+	tenantID uint64,
+	roleID uint64,
+) ([]uint64, error) {
+
+	if tenantID == 0 || roleID == 0 {
+		return nil, errors.New("租户ID和角色ID不能为空")
+	}
+
+	return s.repo.ListRolePermissionIDs(ctx, tenantID, roleID)
+}
+
 func (s *Service) AssignPermissions(ctx context.Context, tenantID, roleID uint64, ids []uint64) error {
 	if tenantID == 0 || roleID == 0 {
 		return errors.New("租户ID和角色ID不能为空")
@@ -91,4 +106,17 @@ func (s *Service) CheckPermission(ctx context.Context, tenantID, userID uint64, 
 		return false, errors.New("权限检查参数无效")
 	}
 	return s.repo.HasPermission(ctx, tenantID, userID, code)
+}
+
+// ListUserPermissionCodes 查询当前用户拥有的权限编码。
+func (s *Service) ListUserPermissionCodes(
+	ctx context.Context,
+	tenantID uint64,
+	userID uint64,
+) ([]string, error) {
+	if tenantID == 0 || userID == 0 {
+		return nil, errors.New("租户ID和用户ID不能为空")
+	}
+
+	return s.repo.ListUserPermissionCodes(ctx, tenantID, userID)
 }

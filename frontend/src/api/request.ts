@@ -67,6 +67,15 @@ async function request<T>(
     }
 
     if (result.data === null) {
+        if (
+            config.method &&
+            ['POST', 'PUT', 'PATCH', 'DELETE'].includes(
+                config.method.toUpperCase(),
+            )
+        ) {
+            return undefined as T
+        }
+
         throw new Error('服务器返回的数据为空')
     }
 

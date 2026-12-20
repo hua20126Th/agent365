@@ -1,13 +1,90 @@
-
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { useUserStore } from '../stores/user'
+import { ElMessage } from 'element-plus'
+
+import { useUserStore } from '@/stores/user'
+import { useTenantStore } from '@/stores/tenant'
 
 const router = useRouter()
 const userStore = useUserStore()
+const tenantStore = useTenantStore()
 
 const collapsed = ref(false)
+
+// 菜单权限判断
+const canViewModel = computed(() =>
+  userStore.hasPermission('model:read'),
+)
+
+const canViewKnowledge = computed(() =>
+  userStore.hasPermission('knowledge:read'),
+)
+
+const canViewAgents = computed(() =>
+  userStore.hasPermission('agent:read'),
+)
+
+const canViewInvitations = computed(() =>
+  userStore.hasPermission('invitation:read'),
+)
+
+const canViewUsers = computed(() =>
+  userStore.hasPermission('user:read'),
+)
+
+const canViewRoles = computed(() =>
+  userStore.hasPermission('role:read'),
+)
+
+// AI 平台菜单是否至少有一个可访问页面
+const showAIPlatformMenu = computed(() =>
+  canViewModel.value ||
+  canViewKnowledge.value ||
+  canViewAgents.value,
+)
+
+// 系统管理菜单是否至少有一个可访问页面
+const showSystemMenu = computed(() =>
+  canViewInvitations.value ||
+  canViewUsers.value ||
+  canViewRoles.value,
+)
+
+onMounted(async () => {
+  try {
+    await tenantStore.loadTenants()
+  } catch (error) {
+    console.error('获取租户列表失败:', error)
+    ElMessage.error('获取租户列表失败')
+  }
+})
+
+// 切换租户
+async function handleTenantChange(tenantId: number) {
+  if (!tenantId || tenantId === tenantStore.currentTenantId) {
+    return
+  }
+
+  try {
+    await tenantStore.switchTenant(tenantId)
+
+    ElMessage.success('租户切换成功')
+
+    // 重新加载当前页面，确保页面数据使用新租户上下文
+    await router.replace({
+      path: '/dashboard',
+    })
+  } catch (error) {
+    console.error('切换租户失败:', error)
+
+    ElMessage.error(
+      error instanceof Error
+        ? error.message
+        : '租户切换失败',
+    )
+  }
+}
 
 function handleLogout() {
   userStore.logout()
@@ -26,57 +103,86 @@ function handleLogout() {
         <span v-if="!collapsed">AGENT 365</span>
       </div>
 
-      <el-menu
-        router
-        :collapse="collapsed"
-        :default-active="$route.path"
-        background-color="#172033"
-        text-color="#cbd5e1"
-        active-text-color="#ffffff"
-      >
-        <el-menu-item index="/dashboard">
-          <el-icon><DataBoard /></el-icon>
-          <template #title>工作台</template>
-        </el-menu-item>
 
-        <el-sub-menu index="ai">
-          <template #title>
-            <el-icon><Monitor /></el-icon>
-            <span>AI 平台</span>
-          </template>
-
-          <el-menu-item index="/model-center">
-            模型中心
+        <el-menu
+          router
+          :collapse="collapsed"
+          :default-active="$route.path"
+          background-color="#172033"
+          text-color="#cbd5e1"
+          active-text-color="#ffffff"
+        >
+          <!-- 工作台：所有登录用户可见 -->
+          <el-menu-item index="/dashboard">
+            <el-icon><DataBoard /></el-icon>
+            <template #title>工作台</template>
           </el-menu-item>
 
-          <el-menu-item index="/knowledge">
-            知识库
-          </el-menu-item>
+          <!-- AI 平台 -->
+          <el-sub-menu
+            v-if="showAIPlatformMenu"
+            index="ai"
+          >
+            <template #title>
+              <el-icon><Monitor /></el-icon>
+              <span>AI 平台</span>
+            </template>
 
-          <el-menu-item index="/agents">
-            Agent 管理
-          </el-menu-item>
+            <el-menu-item
+              v-if="canViewModel"
+              index="/model-center"
+            >
+              模型中心
+            </el-menu-item>
 
-          <el-menu-item index="/workflow">
-            Workflow
-          </el-menu-item>
-        </el-sub-menu>
+            <el-menu-item
+              v-if="canViewKnowledge"
+              index="/knowledge"
+            >
+              知识库
+            </el-menu-item>
 
-        <el-sub-menu index="system">
-          <template #title>
-            <el-icon><Setting /></el-icon>
-            <span>系统管理</span>
-          </template>
+            <el-menu-item
+              v-if="canViewAgents"
+              index="/agents"
+            >
+              Agent 管理
+            </el-menu-item>
+          </el-sub-menu>
 
-          <el-menu-item index="/tenant">
-            租户管理
-          </el-menu-item>
+          <!-- 系统管理 -->
+          <el-sub-menu
+            v-if="showSystemMenu"
+            index="system"
+          >
+            <template #title>
+              <el-icon><Setting /></el-icon>
+              <span>系统管理</span>
+            </template>
 
-          <el-menu-item index="/system">
-            系统设置
-          </el-menu-item>
-        </el-sub-menu>
-      </el-menu>
+            <el-menu-item
+              v-if="canViewInvitations"
+              index="/tenant/invitations"
+            >
+              邀请管理
+            </el-menu-item>
+
+            <el-menu-item
+              v-if="canViewUsers"
+              index="/tenant/users"
+            >
+              成员管理
+            </el-menu-item>
+
+            <el-menu-item
+              v-if="canViewRoles"
+              index="/tenant/roles"
+            >
+              角色管理
+            </el-menu-item>
+          </el-sub-menu>
+        </el-menu>
+
     </el-aside>
 
     <el-container>
@@ -95,7 +201,24 @@ function handleLogout() {
         </div>
 
         <div class="header-right">
-          <span>
+          <!-- 租户切换器 -->
+          <el-select
+            :model-value="tenantStore.currentTenantId"
+            placeholder="选择工作空间"
+            :loading="tenantStore.loading"
+            :disabled="tenantStore.switching"
+            style="width: 220px"
+            @change="handleTenantChange"
+          >
+            <el-option
+              v-for="tenant in tenantStore.tenants"
+              :key="tenant.id"
+              :label="tenant.name + ' (' + tenant.role + ')'"
+              :value="tenant.id"
+            />
+          </el-select>
+
+          <span class="user-name">
             {{ userStore.userInfo?.name || '管理员' }}
           </span>
 
@@ -116,7 +239,7 @@ function handleLogout() {
       </el-header>
 
       <el-main class="main-content">
-        <router-view />
+        <router-view :key="userStore.tenantInfo?.id" />
       </el-main>
     </el-container>
   </el-container>
@@ -166,6 +289,10 @@ function handleLogout() {
 
 .breadcrumb {
   font-weight: 600;
+}
+
+.user-name {
+  white-space: nowrap;
 }
 
 .main-content {

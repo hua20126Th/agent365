@@ -123,3 +123,116 @@ func (h *Handler) CurrentTenant(c *gin.Context) {
 	}
 	writeSuccess(c, gin.H{"id": t.ID, "name": t.Name, "slug": t.Slug, "role": id.Role})
 }
+
+type tenantListItem struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+	Role string `json:"role"`
+}
+
+type switchTenantRequest struct {
+	TenantID uint64 `json:"tenant_id" binding:"required,gt=0"`
+}
+
+// ListTenants 获取当前用户加入的所有有效租户。
+func (h *Handler) ListTenants(c *gin.Context) {
+	id, ok := currentIdentity(c)
+	if !ok {
+		writeError(c, 401, "unauthorized")
+		return
+	}
+
+	var tenants []tenantListItem
+
+	err := h.db.WithContext(c.Request.Context()).
+		Table("tenant_members AS tm").
+		Select("t.id, t.name, t.slug, tm.role").
+		Joins("JOIN tenants AS t ON t.id = tm.tenant_id").
+		Where(
+			"tm.user_id = ? AND tm.status = 1 AND t.status = 1",
+			id.UserID,
+		).
+		Order("tm.id ASC").
+		Scan(&tenants).Error
+
+	if err != nil {
+		writeError(c, 500, "failed to query tenant memberships")
+		return
+	}
+
+	writeSuccess(c, gin.H{
+		"items": tenants,
+		"total": len(tenants),
+	})
+}
+
+// SwitchTenant 切换当前用户的工作租户并签发新 JWT。
+func (h *Handler) SwitchTenant(c *gin.Context) {
+	id, ok := currentIdentity(c)
+	if !ok {
+		writeError(c, 401, "unauthorized")
+		return
+	}
+
+	var req switchTenantRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		writeError(c, 400, "invalid tenant_id")
+		return
+	}
+
+	// 必须同时验证成员关系和租户状态。
+	var result struct {
+		TenantID uint64
+		Name     string
+		Slug     string
+		Role     string
+	}
+
+	err := h.db.WithContext(c.Request.Context()).
+		Table("tenant_members AS tm").
+		Select(
+			"t.id AS tenant_id, t.name, t.slug, tm.role",
+		).
+		Joins("JOIN tenants AS t ON t.id = tm.tenant_id").
+		Where(
+			"tm.user_id = ? AND tm.tenant_id = ? AND tm.status = 1 AND t.status = 1",
+			id.UserID,
+			req.TenantID,
+		).
+		Take(&result).Error
+
+	if err != nil {
+		if err == gorm.ErrRecordNotFound {
+			writeError(c, 403, "tenant membership unavailable")
+			return
+		}
+
+		writeError(c, 500, "failed to verify tenant membership")
+		return
+	}
+
+	// 角色由数据库读取，不接受前端传入的角色。
+	token, exp, err := issueToken(
+		h.secret,
+		id.UserID,
+		result.TenantID,
+		result.Role,
+	)
+	if err != nil {
+		writeError(c, 500, "token creation failed")
+		return
+	}
+
+	writeSuccess(c, gin.H{
+		"tenant": gin.H{
+			"id":   result.TenantID,
+			"name": result.Name,
+			"slug": result.Slug,
+			"role": result.Role,
+		},
+		"access_token": token,
+		"token_type":   "Bearer",
+		"expires_at":   exp,
+	})
+}

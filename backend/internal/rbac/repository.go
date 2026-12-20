@@ -73,6 +73,38 @@ func (r *Repository) ListPermissions(ctx context.Context) ([]Permission, error) 
 	err := r.db.WithContext(ctx).Order("id ASC").Find(&items).Error
 	return items, err
 }
+
+// ListRolePermissionIDs 查询指定租户角色已分配的权限 ID
+func (r *Repository) ListRolePermissionIDs(
+	ctx context.Context,
+	tenantID uint64,
+	roleID uint64,
+) ([]uint64, error) {
+
+	// 先检查角色是否属于当前租户
+	var role Role
+	if err := r.db.WithContext(ctx).
+		Where("tenant_id = ? AND id = ?", tenantID, roleID).
+		First(&role).Error; err != nil {
+		return nil, err
+	}
+
+	// 查询角色已关联的权限 ID
+	permissionIDs := make([]uint64, 0)
+
+	err := r.db.WithContext(ctx).
+		Model(&RolePermission{}).
+		Where("role_id = ?", roleID).
+		Order("permission_id ASC").
+		Pluck("permission_id", &permissionIDs).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return permissionIDs, nil
+}
+
 func (r *Repository) ReplaceRolePermissions(ctx context.Context, tenantID, roleID uint64, permissionIDs []uint64) error {
 	ids, err := uniqueIDs(permissionIDs)
 	if err != nil {
@@ -162,4 +194,43 @@ func (r *Repository) HasPermission(ctx context.Context, tenantID, userID uint64,
 		Where("ur.tenant_id = ? AND ur.user_id = ? AND r.status = 1 AND p.code = ?", tenantID, userID, permissionCode).
 		Count(&count).Error
 	return count > 0, err
+}
+
+// ListUserPermissionCodes 查询用户在指定租户下拥有的全部权限编码。
+func (r *Repository) ListUserPermissionCodes(
+	ctx context.Context,
+	tenantID uint64,
+	userID uint64,
+) ([]string, error) {
+	codes := make([]string, 0)
+
+	err := r.db.WithContext(ctx).
+		Table("sys_user_roles ur").
+		Joins(`
+            JOIN tenant_members tm
+              ON tm.tenant_id = ur.tenant_id
+             AND tm.user_id = ur.user_id
+             AND tm.status = 1
+        `).
+		Joins(`
+            JOIN sys_roles r
+              ON r.id = ur.role_id
+             AND r.tenant_id = ur.tenant_id
+        `).
+		Joins("JOIN sys_role_permissions rp ON rp.role_id = r.id").
+		Joins("JOIN sys_permissions p ON p.id = rp.permission_id").
+		Where(
+			"ur.tenant_id = ? AND ur.user_id = ? AND r.status = 1",
+			tenantID,
+			userID,
+		).
+		Distinct("p.code").
+		Order("p.code ASC").
+		Pluck("p.code", &codes).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	return codes, nil
 }

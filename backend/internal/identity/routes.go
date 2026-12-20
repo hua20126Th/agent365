@@ -19,7 +19,10 @@ func RegisterRoutes(v1 *gin.RouterGroup, db *gorm.DB, jwtSecret string) error {
 	v1.POST("/auth/login", h.Login)
 	auth := v1.Group("")
 	auth.Use(AuthMiddleware(h.secret))
+
 	auth.GET("/auth/me", h.Me)
+	auth.GET("/tenants", h.ListTenants)
 	auth.GET("/tenants/current", h.CurrentTenant)
+	auth.POST("/tenants/switch", h.SwitchTenant)
 	return nil
 }

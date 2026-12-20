@@ -94,14 +94,15 @@ func (r *Repository) GetMember(
 	err := r.db.WithContext(ctx).
 		Table("tenant_members tm").
 		Select(`
-            tm.user_id,
-            tm.tenant_id,
-            u.email,
-            u.name,
-            tm.role,
-            tm.status,
-            tm.created_at,
-            tm.updated_at
+             	tm.user_id AS user_id,
+				tm.id AS member_id,
+				u.email AS email,
+				u.name AS name,
+				u.status AS user_status,
+				tm.status AS status,
+				tm.role AS member_role,
+				tm.created_at AS created_at,
+				tm.updated_at AS updated_at
         `).
 		Joins("JOIN users u ON u.id = tm.user_id").
 		Where("tm.tenant_id = ?", tenantID).

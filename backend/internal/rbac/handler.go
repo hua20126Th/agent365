@@ -21,6 +21,52 @@ func tenantIDFromContext(c *gin.Context) (uint64, bool) {
 	id, ok := v.(uint64)
 	return id, ok && id > 0
 }
+
+func userIDFromContext(c *gin.Context) (uint64, bool) {
+	v, ok := c.Get("user_id")
+	if !ok {
+		return 0, false
+	}
+
+	id, ok := v.(uint64)
+	return id, ok && id > 0
+}
+
+// ListMyPermissions 查询当前登录用户在当前租户下的权限。
+func (h *Handler) ListMyPermissions(c *gin.Context) {
+	tenantID, tenantOK := tenantIDFromContext(c)
+	userID, userOK := userIDFromContext(c)
+
+	if !tenantOK || !userOK {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": "用户或租户身份信息缺失",
+		})
+		return
+	}
+
+	permissions, err := h.service.ListUserPermissionCodes(
+		c.Request.Context(),
+		tenantID,
+		userID,
+	)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"code":    500,
+			"message": "查询用户权限失败",
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": "ok",
+		"data": gin.H{
+			"permissions": permissions,
+		},
+	})
+}
+
 func parsePathID(c *gin.Context) (uint64, error) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
@@ -136,6 +182,42 @@ func (h *Handler) ListPermissions(c *gin.Context) {
 	}
 	c.JSON(200, gin.H{"code": 0, "data": items})
 }
+
+// ListRolePermissions 查询角色已分配的权限
+func (h *Handler) ListRolePermissions(c *gin.Context) {
+	tenantID, ok := tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	roleID, err := parsePathID(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	permissionIDs, err := h.service.ListRolePermissionIDs(
+		c.Request.Context(),
+		tenantID,
+		roleID,
+	)
+
+	if err != nil {
+		apiError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code": 0,
+		"data": gin.H{
+			"permission_ids": permissionIDs,
+		},
+	})
+}
+
 func (h *Handler) AssignPermissions(c *gin.Context) {
 	tenantID, ok := tenantOrAbort(c)
 	if !ok {
