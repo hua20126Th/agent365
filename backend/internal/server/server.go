@@ -152,11 +152,12 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 	)
 
 	// 注册知识库路由，保留原有功能。
-	knowledge.RegisterRoutesWithRetrieval(
+	knowledge.RegisterRoutesWithCleanup(
 		authenticated,
 		db,
 		vectorizationService,
 		retrievalService,
+		qdrantClient,
 	)
 	return router, nil
 }

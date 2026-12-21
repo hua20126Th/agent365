@@ -7,22 +7,21 @@ import (
 	"gorm.io/gorm"
 )
 
-// RegisterRoutes 注册知识库模块原有路由。
-// 保留原来的函数签名，兼容现有调用代码。
+// RegisterRoutes 注册知识库模块原有路由，保持兼容。
 func RegisterRoutes(authenticated *gin.RouterGroup, db *gorm.DB) {
-	registerRoutes(authenticated, db, nil, nil)
+	registerRoutes(authenticated, db, nil, nil, nil)
 }
 
-// RegisterRoutesWithVectorization 注册知识库模块路由及 Chunk 向量化路由。
+// RegisterRoutesWithVectorization 注册知识库和向量化路由。
 func RegisterRoutesWithVectorization(
 	authenticated *gin.RouterGroup,
 	db *gorm.DB,
 	vectorizationService *VectorizationService,
 ) {
-	registerRoutes(authenticated, db, vectorizationService, nil)
+	registerRoutes(authenticated, db, vectorizationService, nil, nil)
 }
 
-// RegisterRoutesWithRetrieval 注册知识库、向量化和向量检索路由。
+// RegisterRoutesWithRetrieval 注册知识库、向量化和检索路由。
 func RegisterRoutesWithRetrieval(
 	authenticated *gin.RouterGroup,
 	db *gorm.DB,
@@ -34,50 +33,62 @@ func RegisterRoutesWithRetrieval(
 		db,
 		vectorizationService,
 		retrievalService,
+		nil,
 	)
 }
 
-// registerRoutes 统一注册知识库模块路由。
+// RegisterRoutesWithCleanup 注册完整知识库路由，包括文档清理服务。
+func RegisterRoutesWithCleanup(
+	authenticated *gin.RouterGroup,
+	db *gorm.DB,
+	vectorizationService *VectorizationService,
+	retrievalService *RetrievalService,
+	vectorDeleter VectorDeleter,
+) {
+	registerRoutes(
+		authenticated,
+		db,
+		vectorizationService,
+		retrievalService,
+		vectorDeleter,
+	)
+}
+
 func registerRoutes(
 	authenticated *gin.RouterGroup,
 	db *gorm.DB,
 	vectorizationService *VectorizationService,
 	retrievalService *RetrievalService,
+	vectorDeleter VectorDeleter,
 ) {
-	// =========================
 	// 1. 知识库管理
-	// =========================
-
 	repo := NewRepository(db)
 	service := NewService(repo)
 	handler := NewHandler(service)
 
-	// =========================
-	// 2. 文档存储
-	// =========================
-
+	// 2. 统一创建文件存储。
 	storageRoot := os.Getenv("AGENT365_STORAGE_ROOT")
 	if storageRoot == "" {
 		storageRoot = "./storage/knowledge"
 	}
-
 	storage := NewLocalStorage(storageRoot)
 
-	// =========================
-	// 3. 文档管理
-	// =========================
-
+	// 3. 文档管理与清理服务共用同一个 Storage。
 	documentRepo := NewDocumentRepository(db)
-	documentService := NewDocumentService(
-		documentRepo,
-		repo,
-		storage,
-	)
+	documentService := NewDocumentService(documentRepo, repo, storage)
+
+	if vectorDeleter != nil {
+		cleanupService := NewDocumentCleanupService(
+			db,
+			vectorDeleter,
+			storage,
+		)
+		documentService.SetCleanupService(cleanupService)
+	}
+
 	documentHandler := NewDocumentHandler(documentService)
 
-	// =========================
-	// 4. 文档解析与 Chunk 管理
-	// =========================
+	// 4. 文档解析与 Chunk 管理。
 	tenantResolver := TenantIDResolver(
 		func(c *gin.Context) (uint64, error) {
 			tenantID, ok := contextUint64(c, "tenant_id")
@@ -87,20 +98,16 @@ func registerRoutes(
 			return tenantID, nil
 		},
 	)
-	processingService := NewDocumentProcessingService(db, storage)
 
+	processingService := NewDocumentProcessingService(db, storage)
 	processingHandler := NewDocumentProcessingHandler(
 		processingService,
 		tenantResolver,
 	)
 
-	// =========================
-	// 5. 知识库路由组
-	// =========================
-
+	// 5. 知识库路由组。
 	group := authenticated.Group("/knowledge-bases")
 
-	// 知识库 CRUD
 	group.POST("", handler.Create)
 	group.GET("", handler.List)
 	group.GET("/:id", handler.Get)
@@ -108,10 +115,7 @@ func registerRoutes(
 	group.PATCH("/:id/status", handler.UpdateStatus)
 	group.DELETE("/:id", handler.Delete)
 
-	// =========================
-	// 6. 文档管理路由
-	// =========================
-
+	// 6. 文档管理。
 	group.POST("/:id/documents", documentHandler.Upload)
 	group.GET("/:id/documents", documentHandler.List)
 	group.GET("/:id/documents/:document_id", documentHandler.Get)
@@ -124,34 +128,25 @@ func registerRoutes(
 		documentHandler.Delete,
 	)
 
-	// =========================
-	// 7. 文档解析与 Chunk 路由
-	// =========================
-
+	// 7. 文档解析与 Chunk。
 	group.POST(
 		"/:id/documents/:document_id/parse",
 		processingHandler.Parse,
 	)
-
 	group.POST(
 		"/:id/documents/:document_id/reparse",
 		processingHandler.Reparse,
 	)
-
 	group.GET(
 		"/:id/documents/:document_id/chunks",
 		processingHandler.ListChunks,
 	)
-
 	group.GET(
 		"/:id/documents/:document_id/parse-status",
 		processingHandler.GetParseStatus,
 	)
 
-	// =========================
-	// 8. Chunk 向量化路由
-	// =========================
-
+	// 8. Chunk 向量化。
 	if vectorizationService != nil {
 		vectorizationHandler := NewVectorizationHandler(
 			vectorizationService,
@@ -163,19 +158,12 @@ func registerRoutes(
 		)
 	}
 
-	// =========================
-	// 9. Chunk 向量检索路由
-	// =========================
-
+	// 9. Chunk 向量检索。
 	if retrievalService != nil {
 		retrievalHandler := NewRetrievalHandler(
 			retrievalService,
 			tenantResolver,
 		)
-
-		group.POST(
-			"/:id/retrieve",
-			retrievalHandler.Retrieve,
-		)
+		group.POST("/:id/retrieve", retrievalHandler.Retrieve)
 	}
 }

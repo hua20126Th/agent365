@@ -20,6 +20,8 @@ import {
     getChatSessionDetailApi,
     deleteChatSessionApi,
     streamSessionChatApi,
+    regenerateSessionChatApi,
+    editResendSessionChatApi,
 } from '@/api/modelcenter'
 
 import type { StreamChatCallbacks } from '@/api/modelcenter'
@@ -57,6 +59,9 @@ const activeSessionId = ref<number | undefined>()
 
 const messages = ref<PlaygroundMessage[]>([])
 const inputText = ref('')
+
+// 当前正在编辑的用户消息 ID
+const editingMessageId = ref<number | null>(null)
 
 const loadingModels = ref(false)
 const loadingSessions = ref(false)
@@ -153,6 +158,9 @@ function newChat() {
         ElMessage.warning('请先停止当前生成')
         return
     }
+
+    editingMessageId.value = null
+    inputText.value = ''
 
     activeSessionId.value = undefined
     messages.value = []
@@ -343,6 +351,218 @@ function createMessage(
     }
 }
 
+
+/**
+ * 编辑最后一轮用户消息
+ *
+ * 只允许编辑最后一条用户消息，
+ * 且该消息必须对应最后一条 AI 回复。
+ */
+function editMessage(
+    message: PlaygroundMessage,
+    index: number,
+) {
+    if (sending.value) {
+        ElMessage.warning('请先停止当前生成')
+        return
+    }
+
+    if (!activeSessionId.value) {
+        ElMessage.warning('当前消息尚未保存到数据库')
+        return
+    }
+
+    if (
+        message.role !== 'user' ||
+        index !== messages.value.length - 2
+    ) {
+        ElMessage.warning('只能编辑最后一轮用户消息')
+        return
+    }
+
+    const assistantMessage = messages.value[index + 1]
+
+    if (
+        !assistantMessage ||
+        assistantMessage.role !== 'assistant'
+    ) {
+        ElMessage.warning('找不到对应的 AI 回复')
+        return
+    }
+
+    if (message.id <= 0) {
+        ElMessage.warning('当前消息尚未保存到数据库')
+        return
+    }
+
+    editingMessageId.value = message.id
+    inputText.value = message.content
+
+    ElMessage.info('已进入消息编辑模式')
+}
+
+/**
+ * 取消编辑
+ */
+function cancelEdit() {
+    editingMessageId.value = null
+    inputText.value = ''
+}
+
+/**
+ * 编辑并重新发送
+ */
+async function editResendMessage(content: string) {
+    const messageId = editingMessageId.value
+    const sessionId = activeSessionId.value
+
+    if (!messageId || !sessionId) {
+        ElMessage.warning('编辑状态已失效，请重新编辑')
+        return
+    }
+
+    if (!canInvoke.value) {
+        ElMessage.warning('当前账号没有模型调用权限')
+        return
+    }
+
+    // 找到原用户消息
+    const userMessage = messages.value.find(
+        item => item.id === messageId,
+    )
+
+    if (!userMessage || userMessage.role !== 'user') {
+        ElMessage.warning('找不到需要编辑的用户消息')
+        cancelEdit()
+        return
+    }
+
+    const userIndex = messages.value.findIndex(
+        item => item.id === messageId,
+    )
+
+    // 只允许最后一轮消息
+    if (userIndex !== messages.value.length - 2) {
+        ElMessage.warning('只能编辑最后一轮用户消息')
+        cancelEdit()
+        return
+    }
+
+    const assistantMessage = messages.value[userIndex + 1]
+
+    if (
+        !assistantMessage ||
+        assistantMessage.role !== 'assistant'
+    ) {
+        ElMessage.warning('找不到对应的 AI 回复')
+        return
+    }
+
+    const oldUserContent = userMessage.content
+    const oldAssistantContent = assistantMessage.content
+    const oldUsage = latestUsage.value
+
+    let editedUsage: ChatUsage | null = null
+
+    sending.value = true
+    latestUsage.value = null
+
+    // 页面先展示编辑后的用户内容
+    userMessage.content = content
+
+    // 清空原 AI 回复，等待新内容
+    assistantMessage.content = ''
+    assistantMessage.loading = true
+    assistantMessage.error = false
+
+    editingMessageId.value = null
+    inputText.value = ''
+
+    await scrollToBottom()
+
+    controller = new AbortController()
+
+    const callbacks: StreamChatCallbacks = {
+        onContent: (chunk) => {
+            assistantMessage.content += chunk
+            void scrollToBottom()
+        },
+
+        onUsage: (usage) => {
+            editedUsage = usage
+        },
+
+        onDone: () => {
+            assistantMessage.loading = false
+        },
+    }
+
+    try {
+        await editResendSessionChatApi(
+            sessionId,
+            {
+                message_id: messageId,
+                content,
+                temperature: temperature.value,
+                max_tokens: maxTokens.value,
+            },
+            callbacks,
+            controller.signal,
+        )
+
+        assistantMessage.loading = false
+
+        if (!assistantMessage.content.trim()) {
+            assistantMessage.content = '模型没有返回文本内容'
+        }
+
+        // 从 MySQL 获取最终消息和 Token 数据
+        await refreshActiveSession()
+        await loadSessions()
+
+        latestUsage.value = editedUsage
+
+        ElMessage.success('消息已编辑，AI 回复已重新生成')
+
+    } catch (error) {
+        // 请求失败，先恢复页面原内容
+        userMessage.content = oldUserContent
+        assistantMessage.content = oldAssistantContent
+        assistantMessage.loading = false
+        assistantMessage.error = false
+
+        latestUsage.value = oldUsage
+
+        if (
+            error instanceof DOMException &&
+            error.name === 'AbortError'
+        ) {
+            ElMessage.info('编辑重发已停止')
+        } else {
+            ElMessage.error(
+                error instanceof Error
+                    ? error.message
+                    : '编辑重发失败',
+            )
+        }
+
+        // 再次从数据库同步，防止前后端状态不一致
+        try {
+            await refreshActiveSession()
+            await loadSessions()
+            latestUsage.value = oldUsage
+        } catch {
+            // 保留当前页面内容
+        }
+
+    } finally {
+        assistantMessage.loading = false
+        sending.value = false
+        controller = null
+        await scrollToBottom()
+    }
+}
+
 /**
  * 发送消息
  */
@@ -350,6 +570,12 @@ async function sendMessage() {
     const content = inputText.value.trim()
 
     if (!content || sending.value) return
+
+     // 编辑模式：调用编辑重发接口，不创建新消息
+    if (editingMessageId.value !== null) {
+        await editResendMessage(content)
+        return
+    }
 
     if (!canInvoke.value) {
         ElMessage.warning('当前账号没有模型调用权限')
@@ -482,6 +708,145 @@ async function sendMessage() {
         }
 
     } finally {
+        sending.value = false
+        controller = null
+        await scrollToBottom()
+    }
+}
+
+
+/**
+ * 重新生成最后一条 AI 回复
+ *
+ * 使用后端独立 regenerate 接口：
+ * 1. 不重复发送用户消息
+ * 2. 不新增聊天消息
+ * 3. 更新原 AI 回复
+ * 4. 更新本轮及会话累计 Token
+ */
+async function regenerateMessage(
+    message: PlaygroundMessage,
+    index: number,
+) {
+    if (sending.value) return
+
+    if (!canInvoke.value) {
+        ElMessage.warning('当前账号没有模型调用权限')
+        return
+    }
+
+    if (!activeSessionId.value) {
+        ElMessage.warning('当前消息尚未保存到数据库')
+        return
+    }
+
+    // 只允许重新生成最后一条 AI 回复。
+    if (
+        message.role !== 'assistant' ||
+        index !== messages.value.length - 1
+    ) {
+        ElMessage.warning('只能重新生成最后一条 AI 回复')
+        return
+    }
+
+    // 确认前一条消息是用户消息。
+    const previousMessage = messages.value[index - 1]
+
+    if (!previousMessage || previousMessage.role !== 'user') {
+        ElMessage.warning('找不到对应的用户消息')
+        return
+    }
+
+    const oldContent = message.content
+    const oldUsage = latestUsage.value
+
+    let regeneratedUsage: ChatUsage | null = null
+
+    sending.value = true
+    latestUsage.value = null
+
+    message.content = ''
+    message.loading = true
+    message.error = false
+
+    await scrollToBottom()
+
+    controller = new AbortController()
+
+    const callbacks: StreamChatCallbacks = {
+        onContent: (chunk) => {
+            message.content += chunk
+            void scrollToBottom()
+        },
+
+        onUsage: (usage) => {
+            regeneratedUsage = usage
+        },
+
+        onDone: () => {
+            message.loading = false
+        },
+    }
+
+    try {
+        await regenerateSessionChatApi(
+            activeSessionId.value,
+            {
+                temperature: temperature.value,
+                max_tokens: maxTokens.value,
+            },
+            callbacks,
+            controller.signal,
+        )
+
+        message.loading = false
+
+        if (!message.content.trim()) {
+            message.content = '模型没有返回文本内容'
+        }
+
+        // 从数据库重新加载权威消息和 Token 统计。
+        await refreshActiveSession()
+        await loadSessions()
+
+        // applySessionDetail 会重置 latestUsage，
+        // 因此在刷新数据库数据后重新设置本轮用量。
+        latestUsage.value = regeneratedUsage
+
+        ElMessage.success('AI 回复已重新生成')
+
+    } catch (error) {
+        // 请求失败或用户主动停止时，恢复原 AI 回复。
+        message.content = oldContent
+        message.loading = false
+        message.error = false
+
+        latestUsage.value = oldUsage
+
+        if (
+            error instanceof DOMException &&
+            error.name === 'AbortError'
+        ) {
+            ElMessage.info('重新生成已停止，原 AI 回复已保留')
+        } else {
+            ElMessage.error(
+                error instanceof Error
+                    ? error.message
+                    : '重新生成失败，原 AI 回复已保留',
+            )
+        }
+
+        // 重新读取数据库，避免页面与后端状态不一致。
+        try {
+            await refreshActiveSession()
+            await loadSessions()
+            latestUsage.value = oldUsage
+        } catch {
+            // 保留页面原有内容，等待用户手动刷新。
+        }
+
+    } finally {
+        message.loading = false
         sending.value = false
         controller = null
         await scrollToBottom()
@@ -762,7 +1127,7 @@ onMounted(async () => {
                         </div>
 
                         <div
-                            v-for="message in messages"
+                            v-for="(message, index) in messages"
                             :key="message.id"
                             class="message-row"
                             :class="message.role"
@@ -799,6 +1164,47 @@ onMounted(async () => {
                                     >
                                         正在生成...
                                     </span>
+                                    <div
+                                        v-if="
+                                            message.role === 'assistant' &&
+                                            index === messages.length - 1 &&
+                                            activeSessionId &&
+                                            !message.loading &&
+                                            !message.error &&
+                                            !sending
+                                        "
+                                        class="message-actions"
+                                    >
+                                        <el-button
+                                            link
+                                            size="small"
+                                            :icon="Refresh"
+                                            @click="regenerateMessage(message, index)"
+                                        >
+                                            重新生成
+                                        </el-button>
+                                    </div>
+
+                                    <!-- 编辑最后一条用户消息 -->
+                                    <div
+                                        v-if="
+                                            message.role === 'user' &&
+                                            index === messages.length - 2 &&
+                                            activeSessionId &&
+                                            !sending &&
+                                            !message.loading
+                                        "
+                                        class="message-actions"
+                                    >
+                                        <el-button
+                                            link
+                                            size="small"
+                                            :disabled="!canInvoke"
+                                            @click="editMessage(message, index)"
+                                        >
+                                            编辑
+                                        </el-button>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -812,14 +1218,22 @@ onMounted(async () => {
                             :rows="3"
                             :maxlength="10000"
                             resize="none"
-                            placeholder="输入消息，Enter 发送，Shift + Enter 换行"
-                            :disabled="!canInvoke || creatingSession"
+                            :placeholder="
+                                editingMessageId !== null
+                                    ? '修改原消息内容，点击重新发送'
+                                    : '输入消息，Enter 发送，Shift + Enter 换行'
+                            "
+                            :disabled="!canInvoke || creatingSession || sending"
                             @keydown.enter="handleEnter"
                         />
 
                         <div class="composer-footer">
                             <span>
-                                <template v-if="!canInvoke">
+                                <template v-if="editingMessageId !== null">
+                                    正在编辑最后一轮消息，重新发送将覆盖原 AI 回复
+                                </template>
+
+                                <template v-else-if="!canInvoke">
                                     缺少 model:invoke 权限
                                 </template>
 
@@ -832,29 +1246,38 @@ onMounted(async () => {
                                 </template>
                             </span>
 
-                            <el-button
-                                v-if="sending"
-                                type="danger"
-                                :icon="VideoPause"
-                                @click="stopGeneration"
-                            >
-                                停止生成
-                            </el-button>
+                            <div class="composer-actions">
+                                <el-button
+                                    v-if="editingMessageId !== null && !sending"
+                                    @click="cancelEdit"
+                                >
+                                    取消编辑
+                                </el-button>
 
-                            <el-button
-                                v-else
-                                type="primary"
-                                :icon="Promotion"
-                                :disabled="
-                                    !canInvoke ||
-                                    !inputText.trim() ||
-                                    !selectedModelId ||
-                                    creatingSession
-                                "
-                                @click="sendMessage"
-                            >
-                                发送消息
-                            </el-button>
+                                <el-button
+                                    v-if="sending"
+                                    type="danger"
+                                    :icon="VideoPause"
+                                    @click="stopGeneration"
+                                >
+                                    停止生成
+                                </el-button>
+
+                                <el-button
+                                    v-else
+                                    type="primary"
+                                    :icon="Promotion"
+                                    :disabled="
+                                        !canInvoke ||
+                                        !inputText.trim() ||
+                                        !selectedModelId ||
+                                        creatingSession
+                                    "
+                                    @click="sendMessage"
+                                >
+                                    {{ editingMessageId !== null ? '重新发送' : '发送消息' }}
+                                </el-button>
+                            </div>
                         </div>
                     </div>
                 </el-card>
@@ -1211,6 +1634,13 @@ onMounted(async () => {
     }
 }
 
+.message-actions {
+    display: flex;
+    align-items: center;
+    margin-top: 8px;
+    min-height: 24px;
+}
+
 .message-error {
     background: #fef0f0;
     color: #f56c6c;
@@ -1239,6 +1669,13 @@ onMounted(async () => {
         color: #a8abb2;
         font-size: 12px;
     }
+}
+
+.composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
 }
 
 @media (max-width: 900px) {

@@ -361,3 +361,96 @@ export async function streamChatApi(
         onContent,
     })
 }
+
+/**
+ * 重新生成当前会话最后一轮 AI 回复
+ *
+ * POST /model-center/chat/sessions/:id/regenerate
+ *
+ * 不传用户消息，由后端读取最后一条用户消息。
+ */
+export interface RegenerateChatRequest {
+    temperature?: number
+    max_tokens?: number
+}
+
+export async function regenerateSessionChatApi(
+    sessionId: number,
+    data: RegenerateChatRequest,
+    callbacks: StreamChatCallbacks,
+    signal?: AbortSignal,
+): Promise<void> {
+    const baseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
+    const token = localStorage.getItem('access_token')
+
+    const response = await fetch(
+        `${baseURL}/model-center/chat/sessions/${sessionId}/regenerate`,
+        {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(token
+                    ? { Authorization: `Bearer ${token}` }
+                    : {}),
+            },
+            body: JSON.stringify(data),
+            signal,
+        },
+    )
+
+    if (!response.ok) {
+        await throwStreamError(response)
+    }
+
+    await consumeSSE(response, callbacks)
+}
+
+
+
+/**
+ * 编辑并重新发送当前会话最后一轮消息
+ *
+ * POST /model-center/chat/sessions/:id/edit-resend
+ *
+ * message_id：需要编辑的最后一条用户消息 ID
+ * content：编辑后的用户消息内容
+ *
+ * 后端负责更新原用户消息、重新调用模型并更新 AI 回复及 Token 统计。
+ */
+export interface EditResendChatRequest {
+    message_id: number
+    content: string
+    temperature?: number
+    max_tokens?: number
+}
+
+export async function editResendSessionChatApi(
+    sessionId: number,
+    data: EditResendChatRequest,
+    callbacks: StreamChatCallbacks,
+    signal?: AbortSignal,
+): Promise<void> {
+    const baseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
+    const token = localStorage.getItem('access_token')
+
+    const response = await fetch(
+        `${baseURL}/model-center/chat/sessions/${sessionId}/edit-resend`,
+        {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(token
+                    ? { Authorization: `Bearer ${token}` }
+                    : {}),
+            },
+            body: JSON.stringify(data),
+            signal,
+        },
+    )
+
+    if (!response.ok) {
+        await throwStreamError(response)
+    }
+
+    await consumeSSE(response, callbacks)
+}

@@ -116,5 +116,16 @@ func RegisterRoutes(
 		chatSessionHandler.Stream,
 	)
 
+	routes.POST(
+		"/chat/sessions/:id/regenerate",
+		middleware.Permission(checker, "model:invoke"),
+		chatSessionHandler.Regenerate,
+	)
+
+	routes.POST(
+		"/chat/sessions/:id/edit-resend",
+		middleware.Permission(checker, "model:invoke"),
+		chatSessionHandler.EditResend,
+	)
 	return nil
 }

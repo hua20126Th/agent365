@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 	"unicode/utf8"
 )
 
@@ -77,8 +78,14 @@ func (p *DocumentProcessor) Process(
 	}
 
 	if err := p.processContent(ctx, doc, kb); err != nil {
+		statusCtx, cancel := context.WithTimeout(
+			context.Background(),
+			5*time.Second,
+		)
+		defer cancel()
+
 		statusErr := p.documents.UpdateProcessingStatus(
-			ctx,
+			statusCtx,
 			doc.TenantID,
 			doc.ID,
 			DocumentStatusFailed,
@@ -130,6 +137,9 @@ func (p *DocumentProcessor) processContent(
 		return fmt.Errorf("parse document: %w", err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	content = p.cleaner.Clean(content)
 
 	if content == "" {

@@ -312,17 +312,45 @@ func (h *DocumentHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	err := h.service.Delete(
-		c.Request.Context(), tenantID, kbID, docID,
+	task, err := h.service.DeleteWithTask(
+		c.Request.Context(),
+		tenantID,
+		kbID,
+		docID,
 	)
+
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		fail(c, http.StatusNotFound, "文档不存在")
 		return
 	}
-	if err != nil {
-		fail(c, http.StatusInternalServerError, "删除文档失败")
+
+	if errors.Is(err, ErrDocumentDeleting) ||
+		errors.Is(err, ErrDocumentOperationInProgress) ||
+		errors.Is(err, ErrDocumentProcessing) {
+		fail(c, http.StatusConflict, err.Error())
 		return
 	}
 
-	success(c, gin.H{"id": docID})
+	if err != nil {
+		// 如果任务已经创建，向调用方返回任务 ID，便于后续排查和重试。
+		if task != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"code":            1,
+				"message":         "文档清理失败",
+				"cleanup_task_id": task.ID,
+				"document_id":     docID,
+				"error":           err.Error(),
+			})
+			return
+		}
+
+		fail(c, http.StatusInternalServerError, "创建文档清理任务失败: "+err.Error())
+		return
+	}
+
+	success(c, gin.H{
+		"id":              docID,
+		"cleanup_task_id": task.ID,
+		"status":          "completed",
+	})
 }

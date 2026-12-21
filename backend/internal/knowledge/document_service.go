@@ -14,9 +14,10 @@ import (
 const MaxDocumentSize int64 = 20 * 1024 * 1024
 
 type DocumentService struct {
-	repo    *DocumentRepository
-	kbRepo  *Repository
-	storage FileStorage
+	repo           *DocumentRepository
+	kbRepo         *Repository
+	storage        FileStorage
+	cleanupService *DocumentCleanupService
 }
 
 func NewDocumentService(
@@ -29,6 +30,13 @@ func NewDocumentService(
 		kbRepo:  kbRepo,
 		storage: storage,
 	}
+}
+
+// SetCleanupService 注入文档清理服务。
+func (s *DocumentService) SetCleanupService(
+	cleanupService *DocumentCleanupService,
+) {
+	s.cleanupService = cleanupService
 }
 
 func (s *DocumentService) Upload(
@@ -138,33 +146,47 @@ func (s *DocumentService) List(
 	)
 }
 
+// Delete 保留原有方法签名，统一走清理任务。
 func (s *DocumentService) Delete(
 	ctx context.Context,
 	tenantID uint64,
 	kbID uint64,
 	docID uint64,
 ) error {
-	doc, err := s.repo.GetByID(
-		ctx, tenantID, kbID, docID,
+	_, err := s.DeleteWithTask(ctx, tenantID, kbID, docID)
+	return err
+}
+
+// DeleteWithTask 创建并执行文档清理任务。
+func (s *DocumentService) DeleteWithTask(
+	ctx context.Context,
+	tenantID uint64,
+	kbID uint64,
+	docID uint64,
+) (*KnowledgeCleanupTask, error) {
+	if s.cleanupService == nil {
+		return nil, errors.New("document cleanup service is not configured")
+	}
+
+	// 创建任务、保存 Chunk 快照、标记文档 deleting。
+	task, err := s.cleanupService.tasks.CreateDeleteTask(
+		ctx,
+		tenantID,
+		kbID,
+		docID,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	if err := s.repo.Delete(
-		ctx, tenantID, kbID, docID,
-	); err != nil {
-		return err
-	}
-
-	// 数据库软删除成功后，再清理本地文件。
-	// 清理失败时记录日志，后续可加入异步补偿任务。
-	if err := s.storage.Delete(ctx, doc.FileURL); err != nil {
-		log.Printf(
-			"document storage cleanup failed: document_id=%d error=%v",
-			docID, err,
+	// 同步执行清理。
+	if err := s.cleanupService.Execute(ctx, tenantID, task.ID); err != nil {
+		return task, fmt.Errorf(
+			"document cleanup task %d failed: %w",
+			task.ID,
+			err,
 		)
 	}
 
-	return nil
+	return task, nil
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"agent-365/backend/internal/qdrant"
+
 	"gorm.io/gorm"
 )
 
@@ -61,8 +63,143 @@ func NewVectorizationService(
 	}
 }
 
-// VectorizeDocument 对指定文档的 Pending Chunk 批量向量化。
+// VectorizeDocument 在文档操作锁保护下执行向量化。
 func (s *VectorizationService) VectorizeDocument(
+	ctx context.Context,
+	tenantID, kbID, documentID uint64,
+	options VectorizeOptions,
+) (*VectorizeResult, error) {
+	if tenantID == 0 || kbID == 0 || documentID == 0 {
+		return nil, errors.New("invalid document identity")
+	}
+
+	if s.vectors == nil || s.embed == nil {
+		return nil, errors.New("vectorization dependencies are not configured")
+	}
+
+	// 1. 生成独立操作令牌。
+	token, err := newDocumentOperationToken()
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. 获取文档向量化锁。
+	if err := s.documents.AcquireOperation(
+		ctx,
+		tenantID,
+		kbID,
+		documentID,
+		DocumentOperationVectorizing,
+		token,
+		documentParsingLeaseDuration,
+	); err != nil {
+		return nil, fmt.Errorf("acquire vectorization lock: %w", err)
+	}
+
+	// 3. 创建可取消上下文。
+	opCtx, cancel := context.WithCancel(ctx)
+
+	stopHeartbeat := make(chan struct{})
+	heartbeatDone := make(chan struct{})
+	heartbeatErr := make(chan error, 1)
+
+	// 4. 定期续期。
+	go func() {
+		defer close(heartbeatDone)
+
+		ticker := time.NewTicker(documentParsingRenewInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+
+			case <-opCtx.Done():
+				return
+
+			case <-ticker.C:
+				err := s.documents.RenewOperation(
+					opCtx,
+					tenantID,
+					kbID,
+					documentID,
+					token,
+					documentParsingLeaseDuration,
+				)
+
+				if err != nil {
+					heartbeatErr <- fmt.Errorf(
+						"renew vectorization lock: %w",
+						err,
+					)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	// 5. 执行原有向量化流程。
+	result, runErr := s.vectorizeDocumentLocked(
+		opCtx,
+		tenantID,
+		kbID,
+		documentID,
+		options,
+	)
+
+	// 6. 停止续期协程。
+	close(stopHeartbeat)
+	<-heartbeatDone
+
+	var renewErr error
+
+	select {
+	case renewErr = <-heartbeatErr:
+	default:
+	}
+
+	cancel()
+
+	// 7. 使用独立上下文释放锁。
+	releaseCtx, releaseCancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer releaseCancel()
+
+	releaseErr := s.documents.ReleaseOperation(
+		releaseCtx,
+		tenantID,
+		kbID,
+		documentID,
+		token,
+	)
+
+	// 8. 合并错误。
+	var finalErr error
+
+	if runErr != nil {
+		finalErr = errors.Join(finalErr, runErr)
+	}
+
+	if renewErr != nil {
+		finalErr = errors.Join(finalErr, renewErr)
+	}
+
+	if releaseErr != nil {
+		finalErr = errors.Join(
+			finalErr,
+			fmt.Errorf("release vectorization lock: %w", releaseErr),
+		)
+	}
+
+	return result, finalErr
+}
+
+// VectorizeDocument 对指定文档的 Pending Chunk 批量向量化。
+func (s *VectorizationService) vectorizeDocumentLocked(
 	ctx context.Context,
 	tenantID, kbID, documentID uint64,
 	options VectorizeOptions,
