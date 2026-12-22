@@ -23,6 +23,82 @@ import (
 	"gorm.io/gorm"
 )
 
+type modelCenterEmbeddingResolver struct {
+	service *modelcenter.Service
+}
+
+// knowledgeRAGRetriever 将 knowledge 检索服务适配为 modelcenter 接口。
+type knowledgeRAGRetriever struct {
+	service *knowledge.RetrievalService
+}
+
+func (r knowledgeRAGRetriever) Retrieve(
+	ctx context.Context,
+	tenantID uint64,
+	knowledgeBaseID uint64,
+	req modelcenter.RAGRetrievalRequest,
+) (*modelcenter.RAGRetrievalResult, error) {
+	if r.service == nil {
+		return nil, errors.New("knowledge retrieval service is not configured")
+	}
+
+	result, err := r.service.Retrieve(
+		ctx,
+		tenantID,
+		knowledgeBaseID,
+		knowledge.RetrievalRequest{
+			Query:          req.Query,
+			TopK:           req.TopK,
+			ScoreThreshold: req.ScoreThreshold,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	response := &modelcenter.RAGRetrievalResult{
+		Items: make([]modelcenter.RAGRetrievalItem, 0, len(result.Items)),
+	}
+
+	for _, item := range result.Items {
+		response.Items = append(response.Items, modelcenter.RAGRetrievalItem{
+			ChunkID:    item.Chunk.ID,
+			DocumentID: item.Chunk.DocumentID,
+			ChunkIndex: item.Chunk.ChunkIndex,
+			Content:    item.Chunk.Content,
+			Score:      item.Score,
+		})
+	}
+
+	return response, nil
+}
+
+func (r modelCenterEmbeddingResolver) ResolveEmbeddingModel(
+	ctx context.Context,
+	tenantID uint64,
+	modelID uint64,
+) (*knowledge.EmbeddingModelInfo, error) {
+	if r.service == nil {
+		return nil, errors.New("model center service is not configured")
+	}
+
+	model, err := r.service.GetModel(ctx, tenantID, modelID)
+	if err != nil {
+		return nil, err
+	}
+
+	if model == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	return &knowledge.EmbeddingModelInfo{
+		ID:        model.ID,
+		ModelCode: model.ModelCode,
+		ModelType: model.ModelType,
+		Status:    model.Status,
+	}, nil
+}
+
 func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *redis.Client) (*gin.Engine, error) {
 	if cfg.App.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
@@ -141,23 +217,42 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 		embeddingFunc,
 	)
 
+	// 创建知识库 Repository。
+	knowledgeRepo := knowledge.NewRepository(db)
+
 	// 创建 Chunk Repository。
 	chunkRepo := knowledge.NewChunkRepository(db)
 
 	// 创建向量检索服务。
+	// 检索时根据知识库自动读取 EmbeddingModelID。
 	retrievalService := knowledge.NewRetrievalService(
+		knowledgeRepo,
 		chunkRepo,
 		qdrantClient,
 		embeddingFunc,
 	)
 
 	// 注册知识库路由，保留原有功能。
-	knowledge.RegisterRoutesWithCleanup(
+	knowledge.RegisterRoutesWithModelBinding(
 		authenticated,
 		db,
 		vectorizationService,
 		retrievalService,
 		qdrantClient,
+		modelCenterEmbeddingResolver{
+			service: modelService,
+		},
+	)
+
+	// 注册 RAG Chat 路由。
+	modelcenter.RegisterRAGChatRoutes(
+		authenticated,
+		db,
+		rbacService,
+		modelService,
+		knowledgeRAGRetriever{
+			service: retrievalService,
+		},
 	)
 	return router, nil
 }

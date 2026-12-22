@@ -9,7 +9,7 @@ import (
 
 // RegisterRoutes 注册知识库模块原有路由，保持兼容。
 func RegisterRoutes(authenticated *gin.RouterGroup, db *gorm.DB) {
-	registerRoutes(authenticated, db, nil, nil, nil)
+	registerRoutes(authenticated, db, nil, nil, nil, nil)
 }
 
 // RegisterRoutesWithVectorization 注册知识库和向量化路由。
@@ -18,7 +18,7 @@ func RegisterRoutesWithVectorization(
 	db *gorm.DB,
 	vectorizationService *VectorizationService,
 ) {
-	registerRoutes(authenticated, db, vectorizationService, nil, nil)
+	registerRoutes(authenticated, db, vectorizationService, nil, nil, nil)
 }
 
 // RegisterRoutesWithRetrieval 注册知识库、向量化和检索路由。
@@ -34,6 +34,25 @@ func RegisterRoutesWithRetrieval(
 		vectorizationService,
 		retrievalService,
 		nil,
+		nil,
+	)
+}
+
+func RegisterRoutesWithModelBinding(
+	authenticated *gin.RouterGroup,
+	db *gorm.DB,
+	vectorizationService *VectorizationService,
+	retrievalService *RetrievalService,
+	vectorDeleter VectorDeleter,
+	embeddingModels EmbeddingModelResolver,
+) {
+	registerRoutes(
+		authenticated,
+		db,
+		vectorizationService,
+		retrievalService,
+		vectorDeleter,
+		embeddingModels,
 	)
 }
 
@@ -51,6 +70,7 @@ func RegisterRoutesWithCleanup(
 		vectorizationService,
 		retrievalService,
 		vectorDeleter,
+		nil,
 	)
 }
 
@@ -60,10 +80,14 @@ func registerRoutes(
 	vectorizationService *VectorizationService,
 	retrievalService *RetrievalService,
 	vectorDeleter VectorDeleter,
+	embeddingModels EmbeddingModelResolver,
 ) {
 	// 1. 知识库管理
 	repo := NewRepository(db)
-	service := NewService(repo)
+	service := NewServiceWithEmbeddingModelResolver(
+		repo,
+		embeddingModels,
+	)
 	handler := NewHandler(service)
 
 	// 2. 统一创建文件存储。

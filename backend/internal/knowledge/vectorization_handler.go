@@ -26,9 +26,8 @@ func NewVectorizationHandler(
 }
 
 type VectorizeRequest struct {
-	ModelID     uint64 `json:"model_id"`
-	BatchSize   int    `json:"batch_size"`
-	RetryFailed bool   `json:"retry_failed"`
+	BatchSize   int  `json:"batch_size"`
+	RetryFailed bool `json:"retry_failed"`
 }
 
 func (h *VectorizationHandler) Vectorize(c *gin.Context) {
@@ -72,7 +71,6 @@ func (h *VectorizationHandler) Vectorize(c *gin.Context) {
 		kbID,
 		documentID,
 		VectorizeOptions{
-			ModelID:     req.ModelID,
 			BatchSize:   req.BatchSize,
 			RetryFailed: req.RetryFailed,
 		},
@@ -80,7 +78,7 @@ func (h *VectorizationHandler) Vectorize(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{
-				"code": 404, "message": "document not found",
+				"code": 404, "message": "knowledge base or document not found",
 			})
 			return
 		}

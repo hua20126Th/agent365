@@ -4,6 +4,7 @@ type CreateKnowledgeBaseRequest struct {
 	Name             string `json:"name" binding:"required,max=128"`
 	Description      string `json:"description"`
 	EmbeddingModel   string `json:"embedding_model"`
+	EmbeddingModelID uint64 `json:"embedding_model_id" binding:"required"`
 	VectorCollection string `json:"vector_collection"`
 	ChunkSize        int    `json:"chunk_size"`
 	ChunkOverlap     int    `json:"chunk_overlap"`

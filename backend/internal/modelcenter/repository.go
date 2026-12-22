@@ -3,6 +3,7 @@ package modelcenter
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -219,7 +220,9 @@ func (r *Repository) GetModel(
 	tenantID, modelID uint64,
 ) (*Model, error) {
 	var model Model
-
+	fmt.Println("----------------------------")
+	fmt.Println(tenantID)
+	fmt.Println("----------------------------")
 	err := r.db.WithContext(ctx).
 		Where("tenant_id = ? AND id = ?", tenantID, modelID).
 		First(&model).Error

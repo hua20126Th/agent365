@@ -30,14 +30,14 @@ type VectorWriter interface {
 }
 
 type VectorizationService struct {
-	documents *DocumentRepository
-	chunks    *ChunkRepository
-	embed     EmbeddingFunc
-	vectors   VectorWriter
+	knowledgeBases *Repository
+	documents      *DocumentRepository
+	chunks         *ChunkRepository
+	embed          EmbeddingFunc
+	vectors        VectorWriter
 }
 
 type VectorizeOptions struct {
-	ModelID     uint64
 	BatchSize   int
 	RetryFailed bool
 }
@@ -56,10 +56,11 @@ func NewVectorizationService(
 	embed EmbeddingFunc,
 ) *VectorizationService {
 	return &VectorizationService{
-		documents: NewDocumentRepository(db),
-		chunks:    NewChunkRepository(db),
-		vectors:   vectors,
-		embed:     embed,
+		knowledgeBases: NewRepository(db),
+		documents:      NewDocumentRepository(db),
+		chunks:         NewChunkRepository(db),
+		vectors:        vectors,
+		embed:          embed,
 	}
 }
 
@@ -73,7 +74,8 @@ func (s *VectorizationService) VectorizeDocument(
 		return nil, errors.New("invalid document identity")
 	}
 
-	if s.vectors == nil || s.embed == nil {
+	if s.knowledgeBases == nil || s.documents == nil ||
+		s.chunks == nil || s.vectors == nil || s.embed == nil {
 		return nil, errors.New("vectorization dependencies are not configured")
 	}
 
@@ -211,6 +213,23 @@ func (s *VectorizationService) vectorizeDocumentLocked(
 		return nil, errors.New("vectorization dependencies are not configured")
 	}
 
+	// 第一步：读取当前租户自己的知识库配置。
+	kb, err := s.knowledgeBases.GetByID(ctx, tenantID, kbID)
+	if err != nil {
+		return nil, fmt.Errorf("get knowledge base: %w", err)
+	}
+
+	// 当前系统中 Status=1 表示启用。
+	if kb.Status != 1 {
+		return nil, errors.New("knowledge base is disabled")
+	}
+
+	// 知识库必须绑定有效的 Embedding 模型。
+	if kb.EmbeddingModelID == 0 {
+		return nil, errors.New("knowledge base has no embedding model configured")
+	}
+
+	// 第二步：读取当前租户、当前知识库下的文档。
 	doc, err := s.documents.GetByID(ctx, tenantID, kbID, documentID)
 	if err != nil {
 		return nil, err
@@ -269,9 +288,10 @@ func (s *VectorizationService) vectorizeDocumentLocked(
 		vectors, embedErr := s.embed(
 			ctx,
 			tenantID,
-			options.ModelID,
+			kb.EmbeddingModelID,
 			texts,
 		)
+
 		if embedErr != nil {
 			markErr := s.markBatch(
 				ctx, tenantID, batch, ChunkStatusFailed,

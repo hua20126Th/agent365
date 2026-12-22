@@ -20,6 +20,7 @@ type KnowledgeBase struct {
 	CreatedAt        time.Time      `json:"created_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
 	DeletedAt        gorm.DeletedAt `gorm:"index" json:"-"`
+	EmbeddingModelID uint64         `gorm:"not null;default:0;index:idx_kb_tenant_embedding_model" json:"embedding_model_id"`
 }
 
 func (KnowledgeBase) TableName() string {

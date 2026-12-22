@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"agent-365/backend/internal/qdrant"
+
+	"gorm.io/gorm"
 )
 
 // RetrievalEmbeddingFunc 通过模型中心生成查询向量。
@@ -25,8 +27,8 @@ type VectorSearcher interface {
 }
 
 // RetrievalRequest 检索请求。
+// ModelID 不再由客户端传入，而是从知识库配置读取。
 type RetrievalRequest struct {
-	ModelID        uint64   `json:"model_id"`
 	Query          string   `json:"query"`
 	TopK           uint64   `json:"top_k"`
 	ScoreThreshold *float64 `json:"score_threshold"`
@@ -47,21 +49,24 @@ type RetrievalResponse struct {
 
 // RetrievalService 向量检索服务。
 type RetrievalService struct {
-	chunks  *ChunkRepository
-	vectors VectorSearcher
-	embed   RetrievalEmbeddingFunc
+	knowledgeBases *Repository
+	chunks         *ChunkRepository
+	vectors        VectorSearcher
+	embed          RetrievalEmbeddingFunc
 }
 
 // NewRetrievalService 创建检索服务。
 func NewRetrievalService(
+	knowledgeBases *Repository,
 	chunks *ChunkRepository,
 	vectors VectorSearcher,
 	embed RetrievalEmbeddingFunc,
 ) *RetrievalService {
 	return &RetrievalService{
-		chunks:  chunks,
-		vectors: vectors,
-		embed:   embed,
+		knowledgeBases: knowledgeBases,
+		chunks:         chunks,
+		vectors:        vectors,
+		embed:          embed,
 	}
 }
 
@@ -73,19 +78,41 @@ func (s *RetrievalService) Retrieve(
 	req RetrievalRequest,
 ) (*RetrievalResponse, error) {
 
-	// 1. 参数校验
+	// 1. 基础参数校验。
 	if tenantID == 0 || kbID == 0 {
 		return nil, fmt.Errorf("invalid tenant or knowledge base")
 	}
 
-	if strings.TrimSpace(req.Query) == "" {
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
 		return nil, fmt.Errorf("query cannot be empty")
 	}
 
-	if s.embed == nil || s.vectors == nil || s.chunks == nil {
+	if s.knowledgeBases == nil ||
+		s.chunks == nil ||
+		s.vectors == nil ||
+		s.embed == nil {
 		return nil, fmt.Errorf("retrieval service is not initialized")
 	}
 
+	// 2. 根据当前租户和知识库 ID 查询知识库。
+	kb, err := s.knowledgeBases.GetByID(ctx, tenantID, kbID)
+	if err != nil {
+		return nil, fmt.Errorf("get knowledge base: %w", err)
+	}
+
+	// 3. 检查知识库状态。
+	if kb.Status != 1 {
+		return nil, fmt.Errorf("knowledge base is disabled")
+	}
+
+	// 4. 从知识库读取绑定的 Embedding 模型 ID。
+	modelID := kb.EmbeddingModelID
+	if modelID == 0 {
+		return nil, fmt.Errorf("knowledge base embedding model is not configured")
+	}
+
+	// 5. 校验 Top K。
 	topK := req.TopK
 	if topK == 0 {
 		topK = 5
@@ -95,12 +122,12 @@ func (s *RetrievalService) Retrieve(
 		return nil, fmt.Errorf("top_k cannot exceed 100")
 	}
 
-	// 2. BGE-M3 生成查询向量
+	// 6. 使用知识库绑定的 Embedding 模型生成查询向量。
 	embeddings, err := s.embed(
 		ctx,
 		tenantID,
-		req.ModelID,
-		[]string{req.Query},
+		modelID,
+		[]string{query},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("generate query embedding: %w", err)
@@ -112,13 +139,13 @@ func (s *RetrievalService) Retrieve(
 
 	queryVector := embeddings[0]
 
-	// 3. 构造租户和知识库过滤条件
+	// 7. 构造租户和知识库过滤条件。
 	filter, err := qdrant.KnowledgeBaseFilter(tenantID, kbID)
 	if err != nil {
 		return nil, fmt.Errorf("build knowledge base filter: %w", err)
 	}
 
-	// 4. Qdrant Top K 检索
+	// 8. Qdrant Top K 检索。
 	points, err := s.vectors.Search(
 		ctx,
 		qdrant.SearchRequest{
@@ -134,7 +161,7 @@ func (s *RetrievalService) Retrieve(
 	}
 
 	response := &RetrievalResponse{
-		Query: req.Query,
+		Query: query,
 		Items: make([]RetrievalItem, 0),
 	}
 
@@ -142,7 +169,7 @@ func (s *RetrievalService) Retrieve(
 		return response, nil
 	}
 
-	// 5. 提取 Qdrant 返回的 Chunk ID
+	// 9. 提取 Qdrant 返回的 Chunk ID。
 	ids := make([]uint64, 0, len(points))
 
 	for _, point := range points {
@@ -154,7 +181,7 @@ func (s *RetrievalService) Retrieve(
 		ids = append(ids, id)
 	}
 
-	// 6. MySQL 批量查询 Chunk 原文
+	// 10. MySQL 查询当前租户、当前知识库中已完成向量化的 Chunk。
 	chunks, err := s.chunks.GetByIDs(
 		ctx,
 		tenantID,
@@ -165,18 +192,18 @@ func (s *RetrievalService) Retrieve(
 		return nil, fmt.Errorf("query mysql chunks: %w", err)
 	}
 
-	// 7. 建立 Chunk ID 映射
+	// 11. 建立 Chunk ID 映射。
 	chunkMap := make(map[uint64]DocumentChunk, len(chunks))
 
 	for _, chunk := range chunks {
 		chunkMap[chunk.ID] = chunk
 	}
 
-	// 8. 按 Qdrant 相似度排序返回
+	// 12. 按 Qdrant 相似度顺序组装结果。
 	for _, point := range points {
 		id, err := point.PointID()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("parse qdrant point ID: %w", err)
 		}
 
 		chunk, exists := chunkMap[id]
@@ -197,3 +224,6 @@ func (s *RetrievalService) Retrieve(
 
 	return response, nil
 }
+
+// 保留 gorm 的导入，便于后续需要判断数据库错误类型时使用。
+var _ = gorm.ErrRecordNotFound

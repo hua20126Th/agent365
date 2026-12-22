@@ -27,8 +27,8 @@ func NewRetrievalHandler(
 }
 
 // RetrievalRequestBody 检索接口请求参数。
+// 不再接收 model_id，由服务端读取知识库绑定的模型。
 type RetrievalRequestBody struct {
-	ModelID        uint64   `json:"model_id"`
 	Query          string   `json:"query"`
 	TopK           uint64   `json:"top_k"`
 	ScoreThreshold *float64 `json:"score_threshold"`
@@ -69,22 +69,12 @@ func (h *RetrievalHandler) Retrieve(c *gin.Context) {
 		}
 	}
 
-	// 4. 基础参数校验。
-	if req.Query == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code":    400,
-			"message": "query is required",
-		})
-		return
-	}
-
-	// 5. 执行向量检索。
+	// 4. 执行向量检索。
 	result, err := h.service.Retrieve(
 		c.Request.Context(),
 		tenantID,
 		kbID,
 		RetrievalRequest{
-			ModelID:        req.ModelID,
 			Query:          req.Query,
 			TopK:           req.TopK,
 			ScoreThreshold: req.ScoreThreshold,
@@ -95,7 +85,7 @@ func (h *RetrievalHandler) Retrieve(c *gin.Context) {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{
 				"code":    404,
-				"message": "knowledge base or document not found",
+				"message": "knowledge base not found",
 			})
 			return
 		}
@@ -108,7 +98,7 @@ func (h *RetrievalHandler) Retrieve(c *gin.Context) {
 		return
 	}
 
-	// 6. 返回检索结果。
+	// 5. 返回检索结果。
 	c.JSON(http.StatusOK, gin.H{
 		"code":    0,
 		"message": "retrieval successful",

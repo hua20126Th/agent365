@@ -12,12 +12,38 @@ import (
 	"gorm.io/gorm"
 )
 
+type EmbeddingModelInfo struct {
+	ID        uint64
+	ModelCode string
+	ModelType string
+	Status    int8
+}
+
+type EmbeddingModelResolver interface {
+	ResolveEmbeddingModel(
+		ctx context.Context,
+		tenantID uint64,
+		modelID uint64,
+	) (*EmbeddingModelInfo, error)
+}
+
 type Service struct {
-	repo *Repository
+	repo            *Repository
+	embeddingModels EmbeddingModelResolver
 }
 
 func NewService(repo *Repository) *Service {
 	return &Service{repo: repo}
+}
+
+func NewServiceWithEmbeddingModelResolver(
+	repo *Repository,
+	resolver EmbeddingModelResolver,
+) *Service {
+	return &Service{
+		repo:            repo,
+		embeddingModels: resolver,
+	}
 }
 
 var collectionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{2,63}$`)
@@ -28,6 +54,39 @@ func (s *Service) Create(
 	userID uint64,
 	req CreateKnowledgeBaseRequest,
 ) (*KnowledgeBase, error) {
+	if s.embeddingModels == nil {
+		return nil, errors.New("Embedding 模型查询服务未配置")
+	}
+
+	if req.EmbeddingModelID == 0 {
+		return nil, errors.New("必须选择 Embedding 模型")
+	}
+
+	embeddingModel, err := s.embeddingModels.ResolveEmbeddingModel(
+		ctx,
+		tenantID,
+		req.EmbeddingModelID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询 Embedding 模型失败: %w", err)
+	}
+
+	if embeddingModel == nil {
+		return nil, errors.New("Embedding 模型不存在")
+	}
+
+	if embeddingModel.ID != req.EmbeddingModelID {
+		return nil, errors.New("Embedding 模型 ID 不匹配")
+	}
+
+	if embeddingModel.ModelType != "embedding" {
+		return nil, errors.New("所选模型不是 Embedding 模型")
+	}
+
+	if embeddingModel.Status != 1 {
+		return nil, errors.New("所选 Embedding 模型未启用")
+	}
+
 	req.Name = strings.TrimSpace(req.Name)
 
 	if req.Name == "" {
@@ -36,10 +95,6 @@ func (s *Service) Create(
 
 	if tenantID == 0 || userID == 0 {
 		return nil, errors.New("用户身份无效")
-	}
-
-	if req.EmbeddingModel == "" {
-		req.EmbeddingModel = "BAAI/bge-m3"
 	}
 
 	if req.ChunkSize == 0 {
@@ -88,7 +143,8 @@ func (s *Service) Create(
 		TenantID:         tenantID,
 		Name:             req.Name,
 		Description:      req.Description,
-		EmbeddingModel:   req.EmbeddingModel,
+		EmbeddingModel:   embeddingModel.ModelCode,
+		EmbeddingModelID: embeddingModel.ID,
 		VectorCollection: collection,
 		ChunkSize:        req.ChunkSize,
 		ChunkOverlap:     req.ChunkOverlap,
