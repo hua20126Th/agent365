@@ -34,7 +34,6 @@ requestInstance.interceptors.response.use(
         const status = error.response?.status
         const url = error.config?.url || ''
 
-        // 登录密码错误本身也是 401，不应该触发全局退出
         if (status === 401 && !url.includes('/auth/login')) {
             localStorage.removeItem('access_token')
 
@@ -43,8 +42,12 @@ requestInstance.interceptors.response.use(
             )
         }
 
+        const responseData = error.response?.data as
+            | ApiResponse<unknown>
+            | undefined
+
         const message =
-            error.response?.data?.message ||
+            responseData?.message ||
             error.message ||
             '网络请求失败'
 
@@ -82,6 +85,44 @@ async function request<T>(
     return result.data
 }
 
+// 下载文件：保留 JWT 请求拦截器，不走 JSON 解包
+async function download(url: string): Promise<Blob> {
+    const response = await requestInstance.get<Blob>(
+        url,
+        {
+            responseType: 'blob',
+            timeout: 120000,
+            headers: {
+                'Content-Type': undefined,
+            },
+        },
+    )
+
+    const contentType = String(response.headers['content-type'] || '')
+
+    if (contentType.includes('application/json')) {
+        const text = await response.data.text()
+
+        try {
+            const result = JSON.parse(text) as {
+                message?: string
+            }
+
+            throw new Error(
+                result.message || '文件下载失败',
+            )
+        } catch (error) {
+            if (error instanceof Error) {
+                throw error
+            }
+
+            throw new Error('文件下载失败')
+        }
+    }
+
+    return response.data
+}
+
 export default {
     get<T>(url: string, config?: AxiosRequestConfig) {
         return request<T>({
@@ -99,6 +140,19 @@ export default {
         return request<T>({
             ...config,
             method: 'POST',
+            url,
+            data,
+        })
+    },
+
+    patch<T>(
+        url: string,
+        data?: unknown,
+        config?: AxiosRequestConfig,
+    ) {
+        return request<T>({
+            ...config,
+            method: 'PATCH',
             url,
             data,
         })
@@ -124,4 +178,6 @@ export default {
             url,
         })
     },
+
+    download,
 }

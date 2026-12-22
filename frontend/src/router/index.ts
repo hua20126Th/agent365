@@ -105,9 +105,18 @@ const router = createRouter({
                 {
                     path: 'knowledge',
                     name: 'Knowledge',
-                    component: Placeholder,
+                    component: () => import('@/views/knowledge/KnowledgeBases.vue'),
                     meta: {
                         title: '知识库',
+                        permission: 'knowledge:read',
+                    },
+                },
+                {
+                    path: 'knowledge/:id',
+                    name: 'KnowledgeDetail',
+                    component: () => import('@/views/knowledge/KnowledgeBaseDetail.vue'),
+                    meta: {
+                        title: '知识库详情',
                         permission: 'knowledge:read',
                     },
                 },
