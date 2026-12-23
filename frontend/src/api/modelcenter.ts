@@ -152,12 +152,38 @@ export function deleteChatSessionApi(id: number) {
     )
 }
 
+// ==================== RAG Chat 类型 ====================
+
+export interface RAGSource {
+    chunk_id: number
+    document_id: number
+    chunk_index: number
+    score: number
+    content: string
+}
+
+export interface RAGSourcesPayload {
+    knowledge_base_id: number
+    total: number
+    items: RAGSource[]
+}
+
+export interface RAGChatRequest {
+    knowledge_base_id: number
+    content: string
+    top_k?: number
+    score_threshold?: number | null
+    temperature?: number
+    max_tokens?: number
+}
+
 // ==================== SSE 流式请求 ====================
 
 export interface StreamChatCallbacks {
     onContent: (content: string) => void
     onUsage?: (usage: ChatUsage) => void
     onDone?: (usageSource: string) => void
+    onSources?: (sources: RAGSourcesPayload) => void
 }
 
 /**
@@ -199,6 +225,9 @@ async function consumeSSE(
             completion_tokens?: number
             total_tokens?: number
             usage_source?: string
+            knowledge_base_id?: number
+            total?: number
+            items?: RAGSource[]
         }
 
         try {
@@ -208,6 +237,13 @@ async function consumeSSE(
         }
 
         switch (event) {
+            case 'sources':
+                callbacks.onSources?.({
+                    knowledge_base_id: payload.knowledge_base_id ?? 0,
+                    total: payload.total ?? 0,
+                    items: payload.items ?? [],
+                })
+                break
             case 'message':
                 if (payload.content) {
                     callbacks.onContent(payload.content)
@@ -435,6 +471,39 @@ export async function editResendSessionChatApi(
 
     const response = await fetch(
         `${baseURL}/model-center/chat/sessions/${sessionId}/edit-resend`,
+        {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(token
+                    ? { Authorization: `Bearer ${token}` }
+                    : {}),
+            },
+            body: JSON.stringify(data),
+            signal,
+        },
+    )
+
+    if (!response.ok) {
+        await throwStreamError(response)
+    }
+
+    await consumeSSE(response, callbacks)
+}
+
+// ==================== RAG Chat SSE ====================
+
+export async function ragStreamSessionChatApi(
+    sessionId: number,
+    data: RAGChatRequest,
+    callbacks: StreamChatCallbacks,
+    signal?: AbortSignal,
+): Promise<void> {
+    const baseURL = import.meta.env.VITE_API_BASE_URL || '/api/v1'
+    const token = localStorage.getItem('access_token')
+
+    const response = await fetch(
+        `${baseURL}/model-center/chat/sessions/${sessionId}/rag-stream`,
         {
             method: 'POST',
             headers: {

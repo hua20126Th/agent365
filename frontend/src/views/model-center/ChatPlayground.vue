@@ -12,6 +12,7 @@ import {
 } from '@element-plus/icons-vue'
 
 import MarkdownMessage from '@/components/MarkdownMessage.vue'
+import { getKnowledgeBaseListApi } from '@/api/knowledge'
 
 import {
     getModelListApi,
@@ -20,17 +21,22 @@ import {
     getChatSessionDetailApi,
     deleteChatSessionApi,
     streamSessionChatApi,
+    ragStreamSessionChatApi,
     regenerateSessionChatApi,
     editResendSessionChatApi,
 } from '@/api/modelcenter'
 
-import type { StreamChatCallbacks } from '@/api/modelcenter'
+import type { StreamChatCallbacks,
+RAGSource, } from '@/api/modelcenter'
+
 import type {
     ChatSessionItem,
     ChatMessageRecord,
     ChatUsage,
     ModelItem,
 } from '@/types/modelcenter'
+
+import type { KnowledgeBaseItem } from '@/types/knowledge'
 
 import { useUserStore } from '@/stores/user'
 
@@ -41,6 +47,7 @@ interface PlaygroundMessage {
     createdAt: string
     loading?: boolean
     error?: boolean
+    sources?: RAGSource[]
 }
 
 const userStore = useUserStore()
@@ -53,6 +60,16 @@ const canInvoke = computed(() =>
 
 const models = ref<ModelItem[]>([])
 const selectedModelId = ref<number | undefined>()
+
+// ==================== RAG 知识库状态 ====================
+
+const knowledgeBases = ref<KnowledgeBaseItem[]>([])
+const selectedKnowledgeBaseId = ref<number | undefined>()
+
+// RAG 检索 Top K
+const ragTopK = ref(5)
+
+const loadingKnowledgeBases = ref(false)
 
 const sessions = ref<ChatSessionItem[]>([])
 const activeSessionId = ref<number | undefined>()
@@ -122,6 +139,32 @@ async function loadModels() {
         )
     } finally {
         loadingModels.value = false
+    }
+}
+
+// ==================== RAG 知识库管理 ====================
+
+async function loadKnowledgeBases() {
+    loadingKnowledgeBases.value = true
+
+    try {
+        const result = await getKnowledgeBaseListApi({
+            page: 1,
+            page_size: 100,
+            status: 1,
+        })
+
+        knowledgeBases.value = (result.items || []).filter(
+            item => item.status === 1,
+        )
+    } catch (error) {
+        ElMessage.error(
+            error instanceof Error
+                ? error.message
+                : '知识库列表加载失败',
+        )
+    } finally {
+        loadingKnowledgeBases.value = false
     }
 }
 
@@ -647,18 +690,44 @@ async function sendMessage() {
                     }
                 }
             },
+            onSources: (payload) => {
+                const current = messages.value.find(
+                    item => item.id === assistantMessage.id,
+                )
+
+                if (current) {
+                    current.sources = payload.items || []
+                }
+            },
         }
 
-        await streamSessionChatApi(
-            sessionId,
-            {
-                content,
-                temperature: temperature.value,
-                max_tokens: maxTokens.value,
-            },
-            callbacks,
-            controller.signal,
-        )
+        // 选择了知识库：走 RAG Chat
+        if (selectedKnowledgeBaseId.value) {
+            await ragStreamSessionChatApi(
+                sessionId,
+                {
+                    knowledge_base_id: selectedKnowledgeBaseId.value,
+                    content,
+                    top_k: ragTopK.value,
+                    temperature: temperature.value,
+                    max_tokens: maxTokens.value,
+                },
+                callbacks,
+                controller.signal,
+            )
+        } else {
+            // 没有选择知识库：保持原普通 Chat 行为
+            await streamSessionChatApi(
+                sessionId,
+                {
+                    content,
+                    temperature: temperature.value,
+                    max_tokens: maxTokens.value,
+                },
+                callbacks,
+                controller.signal,
+            )
+        }
 
         const current = messages.value.find(
             item => item.id === assistantMessage.id,
@@ -672,8 +741,23 @@ async function sendMessage() {
             }
         }
 
-        // 重新从 MySQL 获取权威数据
+        // 暂存本轮 RAG 来源
+        const ragSources = current?.sources
+
+        // 重新从 MySQL 获取权威聊天记录
         await refreshActiveSession()
+
+        // 恢复本轮 RAG 来源
+        if (ragSources !== undefined) {
+            const refreshedAssistant = [...messages.value]
+                .reverse()
+                .find(item => item.role === 'assistant')
+
+            if (refreshedAssistant) {
+                refreshedAssistant.sources = ragSources
+            }
+        }
+
         await loadSessions()
 
     } catch (error) {
@@ -805,7 +889,7 @@ async function regenerateMessage(
             message.content = '模型没有返回文本内容'
         }
 
-        // 从数据库重新加载权威消息和 Token 统计。
+        // 重新从 MySQL 获取权威数据
         await refreshActiveSession()
         await loadSessions()
 
@@ -888,7 +972,7 @@ function formatUsageSource(source?: string) {
 onMounted(async () => {
     await loadModels()
     await loadSessions()
-
+    await loadKnowledgeBases()
     // 默认加载最近一个会话
     if (sessions.value.length > 0) {
         await selectSession(sessions.value[0])
@@ -1045,6 +1129,42 @@ onMounted(async () => {
                         </div>
                     </div>
 
+                    <div class="setting-item">
+                        <span>RAG 知识库</span>
+
+                        <el-select
+                            v-model="selectedKnowledgeBaseId"
+                            placeholder="普通聊天（不使用知识库）"
+                            clearable
+                            filterable
+                            :loading="loadingKnowledgeBases"
+                            :disabled="sending"
+                            style="width: 260px"
+                        >
+                            <el-option
+                                v-for="kb in knowledgeBases"
+                                :key="kb.id"
+                                :label="kb.name"
+                                :value="kb.id"
+                            />
+                        </el-select>
+                    </div>
+
+                    <div
+                        v-if="selectedKnowledgeBaseId"
+                        class="setting-item"
+                    >
+                        <span>检索 Top K</span>
+
+                        <el-input-number
+                            v-model="ragTopK"
+                            :min="1"
+                            :max="20"
+                            :step="1"
+                            :disabled="sending"
+                        />
+                    </div>
+
                     <div class="model-info" v-if="selectedModel">
                         <el-tag type="success">已启用</el-tag>
 
@@ -1149,8 +1269,7 @@ onMounted(async () => {
                                     class="message-content"
                                     :class="{
                                         'message-error': message.error,
-                                    }"
-                                >
+                                    }">
                                     <MarkdownMessage
                                         v-if="message.role === 'assistant' && !message.error"
                                         :content="message.content"
@@ -1204,6 +1323,46 @@ onMounted(async () => {
                                         >
                                             编辑
                                         </el-button>
+                                    </div>
+
+                                    <!-- RAG 检索来源 -->
+                                    <div
+                                        v-if="
+                                            message.role === 'assistant' &&
+                                            message.sources !== undefined
+                                        "
+                                        class="rag-sources"
+                                    >
+                                        <div class="rag-sources-header">
+                                            <strong>知识库检索来源</strong>
+                                            <el-tag size="small" type="success">
+                                                {{ message.sources.length }} 个片段
+                                            </el-tag>
+                                        </div>
+
+                                        <el-empty
+                                            v-if="message.sources.length === 0"
+                                            description="本次检索没有返回相关片段"
+                                            :image-size="50"
+                                        />
+
+                                        <div
+                                            v-for="source in message.sources"
+                                            :key="source.chunk_id"
+                                            class="rag-source-item"
+                                        >
+                                            <div class="rag-source-meta">
+                                                <span>文档 ID：{{ source.document_id }}</span>
+                                                <span>Chunk：{{ source.chunk_index }}</span>
+                                                <el-tag size="small" type="info">
+                                                    相似度：{{ Number(source.score).toFixed(4) }}
+                                                </el-tag>
+                                            </div>
+
+                                            <div class="rag-source-content">
+                                                {{ source.content }}
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -1701,5 +1860,47 @@ onMounted(async () => {
     .session-delete {
         opacity: 1;
     }
+}
+
+.rag-sources {
+    margin-top: 14px;
+    padding: 12px;
+    background: var(--el-fill-color-light);
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 8px;
+}
+
+.rag-sources-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    font-size: 13px;
+}
+
+.rag-source-item {
+    padding: 10px;
+    margin-top: 8px;
+    background: var(--el-bg-color);
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 6px;
+}
+
+.rag-source-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+}
+
+.rag-source-content {
+    color: var(--el-text-color-regular);
+    font-size: 13px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 </style>
