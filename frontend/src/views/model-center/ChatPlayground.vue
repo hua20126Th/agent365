@@ -291,6 +291,7 @@ function applySessionDetail(detail: {
         role: item.role,
         content: item.content,
         createdAt: item.created_at,
+        sources: item.sources || [],
     }))
 
     latestUsage.value = null

@@ -252,6 +252,7 @@ func (h *ChatSessionHandler) Stream(c *gin.Context) {
 		answer,
 		usage,
 		usageSource,
+		nil,
 	); err != nil {
 		c.SSEvent("error", gin.H{
 			"message": "消息生成成功，但保存聊天记录失败",
@@ -597,6 +598,10 @@ func (h *ChatSessionHandler) Regenerate(c *gin.Context) {
 		}
 		if result.RowsAffected != 1 {
 			return errors.New("更新 AI 消息失败")
+		}
+
+		if err := DeleteChatMessageSources(tx, tenantID, oldAssistant.ID); err != nil {
+			return err
 		}
 
 		// 更新原 Token 用量日志，不新增日志。
@@ -1149,6 +1154,7 @@ func (h *ChatSessionHandler) saveTurn(
 	assistantContent string,
 	usage ChatUsage,
 	usageSource string,
+	sources []ChatMessageSourceInput,
 ) error {
 	// 检查 Token 数量，避免超出数据库 INT UNSIGNED 范围。
 	if usage.PromptTokens < 0 ||
@@ -1225,6 +1231,34 @@ func (h *ChatSessionHandler) saveTurn(
 
 		if err := tx.Create(&assistantMessage).Error; err != nil {
 			return err
+		}
+
+		// 在同一事务中保存 RAG 检索来源。
+		if len(sources) > 0 {
+			sourceRows := make([]ChatMessageSource, 0, len(sources))
+
+			for _, source := range sources {
+				if strings.TrimSpace(source.Content) == "" {
+					continue
+				}
+
+				sourceRows = append(sourceRows, ChatMessageSource{
+					TenantID:        tenantID,
+					MessageID:       assistantMessage.ID,
+					KnowledgeBaseID: source.KnowledgeBaseID,
+					DocumentID:      source.DocumentID,
+					ChunkID:         source.ChunkID,
+					ChunkIndex:      source.ChunkIndex,
+					Score:           source.Score,
+					Content:         source.Content,
+				})
+			}
+
+			if len(sourceRows) > 0 {
+				if err := tx.Create(&sourceRows).Error; err != nil {
+					return err
+				}
+			}
 		}
 
 		// 保存本次模型调用的 Token 用量日志。

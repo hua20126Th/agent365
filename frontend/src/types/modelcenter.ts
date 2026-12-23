@@ -1,3 +1,4 @@
+import type { RAGSource } from '@/api/modelcenter'
 
 export interface ProviderItem {
     id: number
@@ -96,6 +97,7 @@ export interface ChatMessageRecord {
     total_tokens: number
     usage_source: string
     status: number
+    sources?: RAGSource[]
     created_at: string
 }
 

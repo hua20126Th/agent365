@@ -35,19 +35,20 @@ func (ChatSession) TableName() string {
 
 // ChatMessageRecord 聊天消息记录
 type ChatMessageRecord struct {
-	ID               uint64    `gorm:"primaryKey" json:"id"`
-	TenantID         uint64    `gorm:"not null" json:"tenant_id"`
-	SessionID        uint64    `gorm:"not null" json:"session_id"`
-	SequenceNo       uint32    `gorm:"not null" json:"sequence_no"`
-	Role             string    `gorm:"size:20;not null" json:"role"`
-	Content          string    `gorm:"type:longtext;not null" json:"content"`
-	ModelID          uint64    `gorm:"not null;default:0" json:"model_id"`
-	PromptTokens     uint32    `gorm:"not null;default:0" json:"prompt_tokens"`
-	CompletionTokens uint32    `gorm:"not null;default:0" json:"completion_tokens"`
-	TotalTokens      uint32    `gorm:"not null;default:0" json:"total_tokens"`
-	UsageSource      string    `gorm:"size:30;not null;default:unavailable" json:"usage_source"`
-	Status           int8      `gorm:"not null;default:1" json:"status"`
-	CreatedAt        time.Time `json:"created_at"`
+	ID               uint64              `gorm:"primaryKey" json:"id"`
+	TenantID         uint64              `gorm:"not null" json:"tenant_id"`
+	SessionID        uint64              `gorm:"not null" json:"session_id"`
+	SequenceNo       uint32              `gorm:"not null" json:"sequence_no"`
+	Role             string              `gorm:"size:20;not null" json:"role"`
+	Content          string              `gorm:"type:longtext;not null" json:"content"`
+	ModelID          uint64              `gorm:"not null;default:0" json:"model_id"`
+	PromptTokens     uint32              `gorm:"not null;default:0" json:"prompt_tokens"`
+	CompletionTokens uint32              `gorm:"not null;default:0" json:"completion_tokens"`
+	TotalTokens      uint32              `gorm:"not null;default:0" json:"total_tokens"`
+	UsageSource      string              `gorm:"size:30;not null;default:unavailable" json:"usage_source"`
+	Status           int8                `gorm:"not null;default:1" json:"status"`
+	CreatedAt        time.Time           `json:"created_at"`
+	Sources          []ChatMessageSource `gorm:"-" json:"sources,omitempty"`
 }
 
 func (ChatMessageRecord) TableName() string {
@@ -144,8 +145,49 @@ func (r *ChatHistoryRepository) Messages(
 		Where("tenant_id = ? AND session_id = ?", tenantID, sessionID).
 		Order("sequence_no ASC").
 		Find(&items).Error
+	if err != nil {
+		return nil, err
+	}
 
-	return items, err
+	if len(items) == 0 {
+		return items, nil
+	}
+
+	messageIDs := make([]uint64, 0, len(items))
+	for _, item := range items {
+		if item.Role == "assistant" {
+			messageIDs = append(messageIDs, item.ID)
+		}
+	}
+
+	if len(messageIDs) == 0 {
+		return items, nil
+	}
+
+	sources, err := r.ChatMessageSources(
+		ctx,
+		tenantID,
+		messageIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	sourceMap := make(map[uint64][]ChatMessageSource)
+	for _, source := range sources {
+		sourceMap[source.MessageID] = append(
+			sourceMap[source.MessageID],
+			source,
+		)
+	}
+
+	for i := range items {
+		if items[i].Role == "assistant" {
+			items[i].Sources = sourceMap[items[i].ID]
+		}
+	}
+
+	return items, nil
 }
 
 func (r *ChatHistoryRepository) Delete(

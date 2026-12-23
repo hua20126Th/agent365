@@ -209,6 +209,7 @@ func (h *RAGChatHandler) Stream(c *gin.Context) {
 	)
 
 	sources := make([]gin.H, 0, len(retrieval.Items))
+	sourceInputs := make([]ChatMessageSourceInput, 0, len(retrieval.Items))
 
 	for i, item := range retrieval.Items {
 		content := strings.TrimSpace(item.Content)
@@ -232,6 +233,15 @@ func (h *RAGChatHandler) Stream(c *gin.Context) {
 			"chunk_index": item.ChunkIndex,
 			"score":       item.Score,
 			"content":     content,
+		})
+
+		sourceInputs = append(sourceInputs, ChatMessageSourceInput{
+			KnowledgeBaseID: req.KnowledgeBaseID,
+			DocumentID:      item.DocumentID,
+			ChunkID:         item.ChunkID,
+			ChunkIndex:      item.ChunkIndex,
+			Score:           item.Score,
+			Content:         content,
 		})
 	}
 
@@ -358,6 +368,7 @@ func (h *RAGChatHandler) Stream(c *gin.Context) {
 		answer,
 		usage,
 		usageSource,
+		sourceInputs,
 	); err != nil {
 		c.SSEvent("error", gin.H{
 			"message": "消息生成成功，但保存聊天记录失败",
