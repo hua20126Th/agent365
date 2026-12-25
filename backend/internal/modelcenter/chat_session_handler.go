@@ -600,10 +600,6 @@ func (h *ChatSessionHandler) Regenerate(c *gin.Context) {
 			return errors.New("更新 AI 消息失败")
 		}
 
-		if err := DeleteChatMessageSources(tx, tenantID, oldAssistant.ID); err != nil {
-			return err
-		}
-
 		// 更新原 Token 用量日志，不新增日志。
 		result = tx.Model(&ChatUsageLog{}).
 			Where(
@@ -1057,6 +1053,12 @@ func (h *ChatSessionHandler) EditResend(c *gin.Context) {
 		}
 		if result.RowsAffected != 1 {
 			return errors.New("更新 AI 消息失败")
+		}
+
+		// 清理原 assistant 消息的 RAG 来源。
+		// Edit & Resend 重新生成的是普通 Chat 回复，不能保留旧 RAG 来源。
+		if err := DeleteChatMessageSources(tx, tenantID, oldAssistant.ID); err != nil {
+			return err
 		}
 
 		// 更新原 Usage Log，不新增日志。

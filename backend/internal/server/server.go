@@ -3,6 +3,7 @@ package server
 import (
 	"agent-365/backend/internal/department"
 	"agent-365/backend/internal/invitation"
+	"agent-365/backend/internal/mcp"
 	"agent-365/backend/internal/modelcenter"
 	"agent-365/backend/internal/user"
 	"context"
@@ -147,6 +148,11 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 
 	// Model Center
 	if err := modelcenter.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
+		return nil, err
+	}
+
+	// MCP Tool Center
+	if err := mcp.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
 		return nil, err
 	}
 

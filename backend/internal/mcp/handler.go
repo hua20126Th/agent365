@@ -1,0 +1,501 @@
+package mcp
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+// Handler 负责 MCP HTTP 请求处理。
+// 所有业务逻辑交给 Service，不直接访问数据库。
+type Handler struct {
+	service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+	return &Handler{service: service}
+}
+
+// -------------------------
+// 身份与参数解析
+// -------------------------
+
+func mcpTenantID(c *gin.Context) (uint64, bool) {
+	value, exists := c.Get("tenant_id")
+	if !exists {
+		return 0, false
+	}
+
+	id, ok := value.(uint64)
+	return id, ok && id > 0
+}
+
+func mcpUserID(c *gin.Context) (uint64, bool) {
+	value, exists := c.Get("user_id")
+	if !exists {
+		return 0, false
+	}
+
+	id, ok := value.(uint64)
+	return id, ok && id > 0
+}
+
+func parseMCPPathID(value string) (uint64, error) {
+	id, err := strconv.ParseUint(value, 10, 64)
+	if err != nil || id == 0 {
+		return 0, ErrInvalidInput
+	}
+	return id, nil
+}
+
+func parseMCPPagination(c *gin.Context) (int, int, error) {
+	offset := 0
+	limit := 20
+
+	if value := c.Query("offset"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 0 {
+			return 0, 0, ErrInvalidInput
+		}
+		offset = parsed
+	}
+
+	if value := c.Query("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 || parsed > 100 {
+			return 0, 0, ErrInvalidInput
+		}
+		limit = parsed
+	}
+
+	return offset, limit, nil
+}
+
+// -------------------------
+// 统一响应
+// -------------------------
+
+func mcpSuccess(c *gin.Context, message string, data interface{}) {
+	c.JSON(http.StatusOK, gin.H{
+		"code":    0,
+		"message": message,
+		"data":    data,
+	})
+}
+
+func mcpCreated(c *gin.Context, message string, data interface{}) {
+	c.JSON(http.StatusCreated, gin.H{
+		"code":    0,
+		"message": message,
+		"data":    data,
+	})
+}
+
+func mcpError(c *gin.Context, status int, message string) {
+	c.JSON(status, gin.H{
+		"code":    status,
+		"message": message,
+		"data":    nil,
+	})
+}
+
+func (h *Handler) tenantOrAbort(c *gin.Context) (uint64, bool) {
+	tenantID, ok := mcpTenantID(c)
+	if !ok {
+		mcpError(c, http.StatusUnauthorized, "租户身份信息缺失")
+		c.Abort()
+		return 0, false
+	}
+	return tenantID, true
+}
+
+func (h *Handler) userOrAbort(c *gin.Context) (uint64, bool) {
+	userID, ok := mcpUserID(c)
+	if !ok {
+		mcpError(c, http.StatusUnauthorized, "用户身份信息缺失")
+		c.Abort()
+		return 0, false
+	}
+	return userID, true
+}
+
+// fail 统一处理 MCP 业务错误。
+// 不直接向客户端暴露数据库错误、内部网络信息或加密凭证。
+func (h *Handler) fail(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, ErrInvalidInput),
+		errors.Is(err, ErrInvalidTransport),
+		errors.Is(err, ErrInvalidAuthType),
+		errors.Is(err, ErrInvalidCredential),
+		errors.Is(err, ErrInvalidToolSchema):
+		mcpError(c, http.StatusBadRequest, err.Error())
+
+	case errors.Is(err, ErrServerExists),
+		errors.Is(err, ErrToolExists):
+		mcpError(c, http.StatusConflict, err.Error())
+
+	case errors.Is(err, ErrServerNotFound),
+		errors.Is(err, ErrToolNotFound),
+		errors.Is(err, gorm.ErrRecordNotFound):
+		mcpError(c, http.StatusNotFound, "MCP 资源不存在")
+
+	case errors.Is(err, ErrServerNotConnected),
+		errors.Is(err, ErrServerDisabled),
+		errors.Is(err, ErrToolDisabled):
+		mcpError(c, http.StatusConflict, err.Error())
+
+	default:
+		mcpError(c, http.StatusInternalServerError, "MCP 服务处理失败")
+	}
+}
+
+// -------------------------
+// MCP Server
+// -------------------------
+
+// CreateServer
+// POST /mcp/servers
+func (h *Handler) CreateServer(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	userID, ok := h.userOrAbort(c)
+	if !ok {
+		return
+	}
+
+	var req CreateServerInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		mcpError(c, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+
+	// 身份字段只能来自 JWT，不能来自客户端。
+	req.TenantID = tenantID
+	req.CreatedBy = userID
+
+	result, err := h.service.CreateServer(
+		c.Request.Context(),
+		req,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpCreated(c, "MCP Server 创建成功", result)
+}
+
+// ListServers
+// GET /mcp/servers
+func (h *Handler) ListServers(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	offset, limit, err := parseMCPPagination(c)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	result, err := h.service.ListServers(
+		c.Request.Context(),
+		tenantID,
+		offset,
+		limit,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "查询成功", gin.H{
+		"items":  result,
+		"offset": offset,
+		"limit":  limit,
+		"total":  len(result),
+	})
+}
+
+// GetServer
+// GET /mcp/servers/:id
+func (h *Handler) GetServer(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	result, err := h.service.GetServer(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "查询成功", result)
+}
+
+// UpdateServer
+// PUT /mcp/servers/:id
+func (h *Handler) UpdateServer(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	var req UpdateServerInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		mcpError(c, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+
+	req.TenantID = tenantID
+	req.ID = serverID
+
+	result, err := h.service.UpdateServer(
+		c.Request.Context(),
+		req,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "MCP Server 更新成功", result)
+}
+
+// DeleteServer
+// DELETE /mcp/servers/:id
+func (h *Handler) DeleteServer(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	if err := h.service.DeleteServer(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+	); err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "MCP Server 删除成功", nil)
+}
+
+// -------------------------
+// MCP Tool
+// -------------------------
+
+// CreateTool
+// POST /mcp/servers/:server_id/tools
+func (h *Handler) CreateTool(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	var req CreateToolInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		mcpError(c, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+
+	req.TenantID = tenantID
+	req.ServerID = serverID
+
+	result, err := h.service.CreateTool(
+		c.Request.Context(),
+		req,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpCreated(c, "MCP Tool 创建成功", result)
+}
+
+// ListTools
+// GET /mcp/servers/:server_id/tools
+func (h *Handler) ListTools(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	offset, limit, err := parseMCPPagination(c)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	result, err := h.service.ListTools(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+		offset,
+		limit,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "查询成功", gin.H{
+		"items":  result,
+		"offset": offset,
+		"limit":  limit,
+		"total":  len(result),
+	})
+}
+
+// GetTool
+// GET /mcp/servers/:server_id/tools/:id
+func (h *Handler) GetTool(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	toolID, err := parseMCPPathID(c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	result, err := h.service.GetTool(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+		toolID,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "查询成功", result)
+}
+
+// UpdateTool
+// PUT /mcp/servers/:server_id/tools/:id
+func (h *Handler) UpdateTool(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	toolID, err := parseMCPPathID(c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	var req UpdateToolInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		mcpError(c, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+
+	req.TenantID = tenantID
+	req.ServerID = serverID
+	req.ID = toolID
+
+	result, err := h.service.UpdateTool(
+		c.Request.Context(),
+		req,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "MCP Tool 更新成功", result)
+}
+
+// DeleteTool
+// DELETE /mcp/servers/:server_id/tools/:id
+func (h *Handler) DeleteTool(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	toolID, err := parseMCPPathID(c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	if err := h.service.DeleteTool(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+		toolID,
+	); err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "MCP Tool 删除成功", nil)
+}
