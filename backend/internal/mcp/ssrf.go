@@ -21,6 +21,12 @@ type ipResolver interface {
 
 type systemIPResolver struct{}
 
+type dialContextFunc func(
+	ctx context.Context,
+	network string,
+	address string,
+) (net.Conn, error)
+
 func (systemIPResolver) LookupIPAddr(
 	ctx context.Context,
 	host string,
@@ -30,18 +36,43 @@ func (systemIPResolver) LookupIPAddr(
 
 // newSafeHTTPClient 创建带 SSRF 防护的 HTTP 客户端。
 // 所有 DNS 结果必须通过公网 IP 校验，实际连接直接使用已校验的 IP。
+
+// newSafeHTTPClient 创建带 SSRF 防护的 HTTP 客户端。
+// 生产环境使用系统 DNS 和真实网络拨号。
 func newSafeHTTPClient(timeout time.Duration) *http.Client {
+	return newSafeHTTPClientWithDependencies(
+		timeout,
+		systemIPResolver{},
+		(&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+	)
+}
+
+// newSafeHTTPClientWithDependencies 支持注入 DNS Resolver 和拨号函数，
+// 便于对 SSRF 防护逻辑进行隔离测试。
+func newSafeHTTPClientWithDependencies(
+	timeout time.Duration,
+	resolver ipResolver,
+	dialContext dialContextFunc,
+) *http.Client {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
-
-	dialer := &net.Dialer{
-		Timeout:   5 * time.Second,
-		KeepAlive: 30 * time.Second,
+	if resolver == nil {
+		resolver = systemIPResolver{}
+	}
+	if dialContext == nil {
+		dialer := &net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
+		dialContext = dialer.DialContext
 	}
 
 	transport := &http.Transport{
-		Proxy:                 nil, // 不使用环境变量代理，避免代理绕过目标 IP 校验。
+		Proxy:                 nil,
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
@@ -54,23 +85,20 @@ func newSafeHTTPClient(timeout time.Duration) *http.Client {
 			network string,
 			address string,
 		) (net.Conn, error) {
-			ctxHost, port, err := net.SplitHostPort(address)
+			host, port, err := net.SplitHostPort(address)
 			if err != nil {
 				return nil, fmt.Errorf("MCP 地址格式无效: %w", err)
 			}
 
-			// 只进行一次 DNS 解析。
-			ips, err := systemIPResolver{}.LookupIPAddr(ctx, ctxHost)
+			ips, err := resolver.LookupIPAddr(ctx, host)
 			if err != nil {
 				return nil, fmt.Errorf("MCP DNS 解析失败: %w", err)
 			}
-
 			if len(ips) == 0 {
 				return nil, errors.New("MCP DNS 没有返回 IP")
 			}
 
-			// 必须先校验全部 IP，再尝试任何网络连接。
-			// 只要包含一个非公网 IP，就整体拒绝。
+			// 先校验全部 DNS 结果，确保不会尝试连接混合结果中的内网地址。
 			for _, item := range ips {
 				if !isPublicIP(item.IP) {
 					return nil, errUnsafeAddress
@@ -78,23 +106,18 @@ func newSafeHTTPClient(timeout time.Duration) *http.Client {
 			}
 
 			var lastErr error
-
-			// 使用已校验的 IP 字面量拨号，不再解析 hostname。
 			for _, item := range ips {
 				target := net.JoinHostPort(item.IP.String(), port)
-
-				conn, dialErr := dialer.DialContext(ctx, network, target)
+				conn, dialErr := dialContext(ctx, network, target)
 				if dialErr == nil {
 					return conn, nil
 				}
-
 				lastErr = dialErr
 			}
 
 			if lastErr == nil {
 				return nil, errors.New("MCP DNS 没有可用 IP")
 			}
-
 			return nil, lastErr
 		},
 	}
@@ -127,6 +150,10 @@ func validatePublicHost(
 			return errUnsafeAddress
 		}
 		return nil
+	}
+
+	if resolver == nil {
+		return errors.New("MCP DNS Resolver 未配置")
 	}
 
 	ips, err := resolver.LookupIPAddr(ctx, host)

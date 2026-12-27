@@ -514,7 +514,14 @@ func (r *Repository) syncDiscoveredTools(
 				continue
 			}
 
-			if err := tx.Delete(&current).Error; err != nil {
+			if err := tx.
+				Where(
+					"tenant_id = ? AND server_id = ? AND id = ?",
+					tenantID,
+					serverID,
+					current.ID,
+				).
+				Delete(&Tool{}).Error; err != nil {
 				return err
 			}
 

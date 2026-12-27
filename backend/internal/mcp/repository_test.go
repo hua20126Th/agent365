@@ -78,6 +78,76 @@ func TestRepositoryTenantIsolation(t *testing.T) {
 	}
 }
 
+func TestRepositoryWriteOperationsTenantIsolation(t *testing.T) {
+	repo := newTestRepository(t)
+	ctx := context.Background()
+
+	// 租户 1001 创建 Server 和 Tool。
+	server := createTestServer(t, repo, 1001)
+
+	tool := &Tool{
+		TenantID:    1001,
+		ServerID:    server.ID,
+		ToolName:    "search",
+		Title:       "Original Search",
+		Description: "Original description",
+		InputSchema: []byte(`{"type":"object"}`),
+		IsEnabled:   true,
+	}
+
+	if err := repo.CreateTool(ctx, tool); err != nil {
+		t.Fatalf("create tool: %v", err)
+	}
+
+	// 租户 1002 尝试修改租户 1001 的 Tool。
+	changedTitle := "changed-by-other-tenant"
+	err := repo.UpdateTool(ctx, UpdateToolInput{
+		TenantID: 1002,
+		ServerID: server.ID,
+		ID:       tool.ID,
+		Title:    &changedTitle,
+	})
+	if err != ErrToolNotFound {
+		t.Fatalf("expected ErrToolNotFound when updating another tenant's tool, got %v", err)
+	}
+
+	// 租户 1002 尝试删除租户 1001 的 Tool。
+	err = repo.DeleteTool(ctx, 1002, server.ID, tool.ID)
+	if err != ErrToolNotFound {
+		t.Fatalf("expected ErrToolNotFound when deleting another tenant's tool, got %v", err)
+	}
+
+	// 租户 1002 尝试删除租户 1001 的 Server。
+	err = repo.DeleteServer(ctx, 1002, server.ID)
+	if err != ErrServerNotFound {
+		t.Fatalf("expected ErrServerNotFound when deleting another tenant's server, got %v", err)
+	}
+
+	// 验证租户 1001 的 Server 仍然存在。
+	gotServer, err := repo.GetServer(ctx, 1001, server.ID)
+	if err != nil {
+		t.Fatalf("original server should still exist: %v", err)
+	}
+
+	// 验证租户 1001 的 Tool 仍然存在且没有被修改。
+	gotTool, err := repo.GetTool(ctx, 1001, server.ID, tool.ID)
+	if err != nil {
+		t.Fatalf("original tool should still exist: %v", err)
+	}
+
+	if gotTool.Title != "Original Search" {
+		t.Fatalf("tool title was modified by another tenant: %s", gotTool.Title)
+	}
+
+	if !gotTool.IsEnabled {
+		t.Fatal("tool enabled status was modified by another tenant")
+	}
+
+	if gotServer.ID != server.ID {
+		t.Fatal("original server was unexpectedly changed")
+	}
+}
+
 func TestRepositoryDeleteServerAndTools(t *testing.T) {
 	repo := newTestRepository(t)
 	ctx := context.Background()

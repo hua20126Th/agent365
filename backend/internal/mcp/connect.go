@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+var ErrServerConnectionFailed = errors.New("MCP Server 连接失败")
+
 // ToolDiscoverer 定义远端 MCP Tool 发现能力。
 // 生产环境使用 MCPClient，单元测试可以注入 Fake 实现。
 type ToolDiscoverer interface {
@@ -49,7 +51,7 @@ func (s *Service) ConnectServer(
 	}
 
 	if s.client == nil {
-		return nil, errors.New("MCP Server 连接失败")
+		return nil, ErrServerConnectionFailed
 	}
 
 	server, err := s.repo.GetServer(ctx, tenantID, serverID)
@@ -76,7 +78,7 @@ func (s *Service) ConnectServer(
 			mcpConnectionFailureMessage,
 		)
 
-		return nil, errors.New("MCP Server 连接失败")
+		return nil, ErrServerConnectionFailed
 	}
 
 	// Tool 同步和 Server 连接成功状态必须原子提交。
@@ -95,7 +97,7 @@ func (s *Service) ConnectServer(
 			mcpConnectionFailureMessage,
 		)
 
-		return nil, errors.New("MCP Server 连接失败")
+		return nil, ErrServerConnectionFailed
 	}
 
 	// 重新读取数据库中的 Server，确保返回最新连接状态。

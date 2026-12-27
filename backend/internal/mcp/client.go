@@ -28,6 +28,10 @@ type DiscoveredTool struct {
 // MCPClient 负责连接远端 MCP Server 和发现 Tool。
 type MCPClient struct {
 	cipher CredentialCipher
+
+	// httpClientFactory 仅用于实例级 HTTP Client 注入。
+	// 生产环境不设置此字段，继续使用默认 SSRF 安全配置。
+	httpClientFactory func(server *Server) (*http.Client, error)
 }
 
 // NewMCPClient 创建 MCP 客户端。
@@ -42,8 +46,8 @@ func (c *MCPClient) DiscoverTools(
 	ctx context.Context,
 	server *Server,
 ) ([]DiscoveredTool, error) {
-	if server == nil {
-		return nil, errors.New("MCP Server 不能为空")
+	if c == nil || server == nil {
+		return nil, errors.New("MCP Client 或 Server 不能为空")
 	}
 
 	if server.Endpoint == "" {
@@ -83,6 +87,16 @@ func (c *MCPClient) DiscoverTools(
 
 // newHTTPClient 创建带 SSRF 防护和认证请求头的 HTTP Client。
 func (c *MCPClient) newHTTPClient(server *Server) (*http.Client, error) {
+	if c == nil || server == nil {
+		return nil, ErrToolExecutionFailed
+	}
+
+	// 测试实例可以注入专用 HTTP Client。
+	// 不影响生产实例的默认安全策略。
+	if c.httpClientFactory != nil {
+		return c.httpClientFactory(server)
+	}
+
 	httpClient := newSafeHTTPClient(15 * time.Second)
 
 	headers, err := c.buildAuthHeaders(server)

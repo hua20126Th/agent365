@@ -25,6 +25,9 @@ func RegisterRoutes(
 	repo := NewRepository(db)
 	service := NewService(repo, cipher)
 	handler := NewHandler(service)
+	// 初始化 MCP Tool 执行器。
+	executor := NewExecutor(repo, NewMCPClient(cipher))
+	handler.SetExecutor(executor)
 
 	routes := authenticated.Group("/mcp")
 
@@ -39,6 +42,7 @@ func RegisterRoutes(
 	routes.PUT("/servers/:server_id", middleware.Permission(checker, "mcp:server:update"), handler.UpdateServer)
 	routes.DELETE("/servers/:server_id", middleware.Permission(checker, "mcp:server:delete"), handler.DeleteServer)
 
+	routes.POST("/servers/:server_id/connect", middleware.Permission(checker, "mcp:server:connect"), handler.ConnectServer)
 	// =========================================================
 	// MCP Tools
 	// =========================================================
@@ -71,6 +75,13 @@ func RegisterRoutes(
 		"/servers/:server_id/tools/:id",
 		middleware.Permission(checker, "mcp:tool:delete"),
 		handler.DeleteTool,
+	)
+
+	// MCP Tool 执行
+	routes.POST(
+		"/servers/:server_id/tools/:id/execute",
+		middleware.Permission(checker, "mcp:tool:invoke"),
+		handler.ExecuteTool,
 	)
 
 	return nil

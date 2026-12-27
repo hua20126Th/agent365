@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -12,11 +13,17 @@ import (
 // Handler 负责 MCP HTTP 请求处理。
 // 所有业务逻辑交给 Service，不直接访问数据库。
 type Handler struct {
-	service *Service
+	service  *Service
+	executor *Executor
 }
 
 func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
+}
+
+// SetExecutor 注入 MCP Tool 执行器。
+func (h *Handler) SetExecutor(executor *Executor) {
+	h.executor = executor
 }
 
 // -------------------------
@@ -146,7 +153,14 @@ func (h *Handler) fail(c *gin.Context, err error) {
 		errors.Is(err, ErrServerDisabled),
 		errors.Is(err, ErrToolDisabled):
 		mcpError(c, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrInvalidToolArguments):
+		mcpError(c, http.StatusBadRequest, "MCP Tool 参数无效")
 
+	case errors.Is(err, ErrToolResultTooLarge):
+		mcpError(c, http.StatusRequestEntityTooLarge, "MCP Tool 执行结果超过大小限制")
+
+	case errors.Is(err, ErrToolExecutionFailed):
+		mcpError(c, http.StatusBadGateway, "MCP Tool 执行失败")
 	default:
 		mcpError(c, http.StatusInternalServerError, "MCP 服务处理失败")
 	}
@@ -498,4 +512,83 @@ func (h *Handler) DeleteTool(c *gin.Context) {
 	}
 
 	mcpSuccess(c, "MCP Tool 删除成功", nil)
+}
+
+// ConnectServer
+// POST /mcp/servers/:server_id/connect
+// 连接 MCP Server，并自动发现、同步远端 Tools。
+func (h *Handler) ConnectServer(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	result, err := h.service.ConnectServer(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "MCP Server 连接成功，Tools 同步完成", result)
+}
+
+// ExecuteToolRequest MCP Tool 执行请求。
+type ExecuteToolRequest struct {
+	Arguments json.RawMessage `json:"arguments" binding:"required"`
+}
+
+// ExecuteTool 执行指定 MCP Server 下的 Tool。
+// POST /mcp/servers/:server_id/tools/:id/execute
+func (h *Handler) ExecuteTool(c *gin.Context) {
+	tenantID, ok := h.tenantOrAbort(c)
+	if !ok {
+		return
+	}
+
+	if h.executor == nil {
+		h.fail(c, ErrToolExecutionFailed)
+		return
+	}
+
+	serverID, err := parseMCPPathID(c.Param("server_id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	toolID, err := parseMCPPathID(c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	var request ExecuteToolRequest
+	if err := c.ShouldBindJSON(&request); err != nil {
+		h.fail(c, ErrInvalidToolArguments)
+		return
+	}
+
+	result, err := h.executor.Execute(
+		c.Request.Context(),
+		tenantID,
+		serverID,
+		toolID,
+		request.Arguments,
+	)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+
+	mcpSuccess(c, "MCP Tool 执行成功", result)
 }

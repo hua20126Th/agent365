@@ -216,3 +216,83 @@ func TestRepositorySyncTenantIsolation(t *testing.T) {
 		t.Fatalf("tenant isolation failure: found %d tools", count)
 	}
 }
+
+func TestRepositorySyncRejectsInvalidSchemaWithoutChangingData(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepository(t)
+	server := createTestServer(t, repo, 1)
+
+	// 创建原有 Tool，并保持启用状态。
+	existing := newDiscoveredTool("existing-search")
+
+	if _, err := repo.SyncDiscoveredTools(
+		ctx, 1, server.ID, []DiscoveredTool{existing},
+	); err != nil {
+		t.Fatalf("initial sync failed: %v", err)
+	}
+
+	var existingTool Tool
+	if err := repo.db.Where(
+		"tenant_id = ? AND server_id = ? AND tool_name = ?",
+		1, server.ID, "existing-search",
+	).First(&existingTool).Error; err != nil {
+		t.Fatalf("find existing tool: %v", err)
+	}
+
+	if err := repo.db.Model(&Tool{}).
+		Where("id = ? AND tenant_id = ?", existingTool.ID, 1).
+		Update("is_enabled", true).Error; err != nil {
+		t.Fatalf("enable existing tool: %v", err)
+	}
+
+	// 根节点合法，但内部 JSON Schema 类型非法。
+	invalid := newDiscoveredTool("invalid-search")
+	invalid.InputSchema = json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"query": {
+				"type": "not-a-json-type"
+			}
+		}
+	}`)
+
+	result, err := repo.SyncDiscoveredTools(
+		ctx, 1, server.ID,
+		[]DiscoveredTool{invalid},
+	)
+
+	if err != ErrInvalidToolSchema {
+		t.Fatalf("expected ErrInvalidToolSchema, got %v", err)
+	}
+
+	if result != (ToolSyncResult{}) {
+		t.Fatalf("expected empty sync result, got %+v", result)
+	}
+
+	// 确认数据库仍然只有原来的 Tool。
+	var tools []Tool
+	if err := repo.db.Where(
+		"tenant_id = ? AND server_id = ?",
+		1, server.ID,
+	).Find(&tools).Error; err != nil {
+		t.Fatalf("query tools: %v", err)
+	}
+
+	if len(tools) != 1 {
+		t.Fatalf("expected 1 tool, got %d", len(tools))
+	}
+
+	got := tools[0]
+
+	if got.ToolName != "existing-search" {
+		t.Fatalf("unexpected tool name: %s", got.ToolName)
+	}
+
+	if !got.IsEnabled {
+		t.Fatal("existing tool should remain enabled")
+	}
+
+	if got.DeletedAt.Valid {
+		t.Fatal("existing tool should not be deleted")
+	}
+}

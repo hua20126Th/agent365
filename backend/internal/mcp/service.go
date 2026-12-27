@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 // CredentialCipher 定义 MCP 凭证加解密能力。
@@ -530,23 +532,133 @@ func validateEndpoint(endpoint string) error {
 	return nil
 }
 
+// validateSchemaTypes 递归检查 JSON Schema 中所有节点的 type 声明。
+func validateSchemaTypes(schema *jsonschema.Schema) bool {
+	if schema == nil {
+		return true
+	}
+
+	validTypes := map[string]bool{
+		"object":  true,
+		"array":   true,
+		"string":  true,
+		"number":  true,
+		"integer": true,
+		"boolean": true,
+		"null":    true,
+	}
+
+	// 检查单类型声明。
+	if schema.Type != "" && !validTypes[schema.Type] {
+		return false
+	}
+
+	// 检查多类型声明。
+	if len(schema.Types) > 0 {
+		seen := make(map[string]bool, len(schema.Types))
+
+		for _, typ := range schema.Types {
+			if !validTypes[typ] || seen[typ] {
+				return false
+			}
+			seen[typ] = true
+		}
+	}
+
+	// 检查 map 类型的子 Schema。
+	checkMap := func(items map[string]*jsonschema.Schema) bool {
+		for _, item := range items {
+			if !validateSchemaTypes(item) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// 检查数组类型的子 Schema。
+	checkSlice := func(items []*jsonschema.Schema) bool {
+		for _, item := range items {
+			if !validateSchemaTypes(item) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// 对象相关。
+	if !checkMap(schema.Properties) ||
+		!checkMap(schema.PatternProperties) ||
+		!checkMap(schema.Defs) ||
+		!checkMap(schema.Definitions) ||
+		!checkMap(schema.DependentSchemas) {
+		return false
+	}
+
+	if !validateSchemaTypes(schema.AdditionalProperties) ||
+		!validateSchemaTypes(schema.PropertyNames) ||
+		!validateSchemaTypes(schema.UnevaluatedProperties) {
+		return false
+	}
+
+	// 数组相关。
+	if !validateSchemaTypes(schema.Items) ||
+		!validateSchemaTypes(schema.AdditionalItems) ||
+		!validateSchemaTypes(schema.Contains) ||
+		!validateSchemaTypes(schema.UnevaluatedItems) ||
+		!validateSchemaTypes(schema.ContentSchema) {
+		return false
+	}
+
+	if !checkSlice(schema.ItemsArray) ||
+		!checkSlice(schema.PrefixItems) {
+		return false
+	}
+
+	// 组合 Schema。
+	if !checkSlice(schema.AllOf) ||
+		!checkSlice(schema.AnyOf) ||
+		!checkSlice(schema.OneOf) {
+		return false
+	}
+
+	if !validateSchemaTypes(schema.Not) ||
+		!validateSchemaTypes(schema.If) ||
+		!validateSchemaTypes(schema.Then) ||
+		!validateSchemaTypes(schema.Else) {
+		return false
+	}
+
+	// Draft-07 dependencies 中的 Schema 定义。
+	if !checkMap(schema.DependencySchemas) {
+		return false
+	}
+
+	return true
+}
+
 // validateToolSchema 验证 MCP Tool 的 JSON Schema。
-func validateToolSchema(schema json.RawMessage) error {
-	if len(schema) == 0 || !json.Valid(schema) {
+func validateToolSchema(inputSchema json.RawMessage) error {
+	if len(inputSchema) == 0 || !json.Valid(inputSchema) {
 		return ErrInvalidToolSchema
 	}
 
-	var value map[string]interface{}
-	if err := json.Unmarshal(schema, &value); err != nil {
+	var schema jsonschema.Schema
+	if err := schema.UnmarshalJSON(inputSchema); err != nil {
 		return ErrInvalidToolSchema
 	}
 
-	if value == nil {
+	// MCP Tool 的输入 Schema 根节点必须描述一个 JSON 对象。
+	if schema.Type != "object" {
 		return ErrInvalidToolSchema
 	}
 
-	schemaType, ok := value["type"].(string)
-	if !ok || schemaType != "object" {
+	// 递归检查根节点及所有嵌套节点的 type。
+	if !validateSchemaTypes(&schema) {
+		return ErrInvalidToolSchema
+	}
+
+	// Resolve 进一步检查 Schema 定义。
+	if _, err := schema.Resolve(nil); err != nil {
 		return ErrInvalidToolSchema
 	}
 
