@@ -288,3 +288,89 @@ func validateEndpointPort(u *url.URL) (string, error) {
 	}
 	return port, nil
 }
+
+// validateLocalEndpoint 只允许明确指定的本机 MCP Endpoint。
+// 不解析 DNS，不接受域名、HTTPS 或其他内网地址。
+func validateLocalEndpoint(endpoint string) error {
+	u, err := url.ParseRequestURI(endpoint)
+	if err != nil {
+		return ErrInvalidInput
+	}
+
+	if u.Scheme != "http" ||
+		u.User != nil ||
+		u.Hostname() == "" {
+		return ErrInvalidInput
+	}
+
+	host := strings.ToLower(u.Hostname())
+	if host != "127.0.0.1" && host != "::1" {
+		return ErrInvalidInput
+	}
+
+	if _, err := validateEndpointPort(u); err != nil {
+		return ErrInvalidInput
+	}
+
+	return nil
+}
+
+// newLocalHTTPClient 创建仅用于开发环境的本机 MCP HTTP Client。
+// 实际拨号时再次校验主机名，不进行 DNS 解析。
+func newLocalHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+
+	transport := &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     false,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          20,
+		MaxIdleConnsPerHost:   5,
+		MaxConnsPerHost:       10,
+		DialContext: func(
+			ctx context.Context,
+			network string,
+			address string,
+		) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, fmt.Errorf("MCP 本机地址格式无效: %w", err)
+			}
+
+			// 再次检查实际拨号目标，禁止域名和其他 IP。
+			if host != "127.0.0.1" && host != "::1" {
+				return nil, errUnsafeAddress
+			}
+
+			if _, err := strconv.Atoi(port); err != nil {
+				return nil, ErrInvalidInput
+			}
+
+			return dialer.DialContext(
+				ctx,
+				network,
+				net.JoinHostPort(host, port),
+			)
+		},
+	}
+
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(
+			req *http.Request,
+			via []*http.Request,
+		) error {
+			return errors.New("MCP 本机开发 Endpoint 不允许 HTTP 重定向")
+		},
+	}
+}

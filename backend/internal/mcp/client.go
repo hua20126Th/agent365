@@ -29,6 +29,9 @@ type DiscoveredTool struct {
 type MCPClient struct {
 	cipher CredentialCipher
 
+	// 仅开发环境允许连接明确指定的本机 MCP Endpoint。
+	allowLocalEndpoints bool
+
 	// httpClientFactory 仅用于实例级 HTTP Client 注入。
 	// 生产环境不设置此字段，继续使用默认 SSRF 安全配置。
 	httpClientFactory func(server *Server) (*http.Client, error)
@@ -97,7 +100,19 @@ func (c *MCPClient) newHTTPClient(server *Server) (*http.Client, error) {
 		return c.httpClientFactory(server)
 	}
 
-	httpClient := newSafeHTTPClient(15 * time.Second)
+	var httpClient *http.Client
+
+	if c.allowLocalEndpoints {
+		// 开发环境开启本地连接时，必须先校验 Endpoint。
+		if err := validateLocalEndpoint(server.Endpoint); err != nil {
+			return nil, err
+		}
+
+		httpClient = newLocalHTTPClient(15 * time.Second)
+	} else {
+		// 默认及生产环境继续使用原有 SSRF 防护。
+		httpClient = newSafeHTTPClient(15 * time.Second)
+	}
 
 	headers, err := c.buildAuthHeaders(server)
 	if err != nil {

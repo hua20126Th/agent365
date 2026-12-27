@@ -795,3 +795,111 @@ func TestValidatePublicHostRejectsNilResolver(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// 测试开发环境本机 MCP Endpoint 校验。
+func TestValidateLocalEndpoint(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		wantErr  bool
+	}{
+		{
+			name:     "允许 IPv4 本机地址",
+			endpoint: "http://127.0.0.1:9000/mcp",
+		},
+		{
+			name:     "允许 IPv6 本机地址",
+			endpoint: "http://[::1]:9000/mcp",
+		},
+		{
+			name:     "拒绝 localhost 域名",
+			endpoint: "http://localhost:9000/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝局域网地址",
+			endpoint: "http://192.168.1.1:9000/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝公网地址",
+			endpoint: "http://8.8.8.8:9000/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝 HTTPS",
+			endpoint: "https://127.0.0.1:9000/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝 FTP",
+			endpoint: "ftp://127.0.0.1:9000/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝 URL 用户信息",
+			endpoint: "http://user:password@127.0.0.1:9000/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝零端口",
+			endpoint: "http://127.0.0.1:0/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝超出范围的端口",
+			endpoint: "http://127.0.0.1:65536/mcp",
+			wantErr:  true,
+		},
+		{
+			name:     "拒绝空 Endpoint",
+			endpoint: "",
+			wantErr:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateLocalEndpoint(tt.endpoint)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf(
+					"validateLocalEndpoint(%q) error = %v, wantErr = %v",
+					tt.endpoint,
+					err,
+					tt.wantErr,
+				)
+			}
+		})
+	}
+}
+
+// 测试开发环境本机 HTTP Client 拒绝重定向。
+func TestLocalHTTPClientRejectsRedirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/target", http.StatusFound)
+		},
+	))
+	defer server.Close()
+
+	client := newLocalHTTPClient(3 * time.Second)
+
+	_, err := client.Get(server.URL)
+	if err == nil {
+		t.Fatal("expected local HTTP client to reject redirect")
+	}
+
+	if !containsText(err.Error(), "不允许 HTTP 重定向") {
+		t.Fatalf("unexpected redirect error: %v", err)
+	}
+}
+
+// 确保生产环境仍然拒绝本机 MCP Endpoint。
+func TestProductionEndpointStillRejectsLocalhost(t *testing.T) {
+	err := validateSafeEndpoint("http://127.0.0.1:9000/mcp")
+
+	if err == nil {
+		t.Fatal("production endpoint validation must reject localhost")
+	}
+}

@@ -2,6 +2,9 @@ app:
   name: agent-365
   env: development
   version: 1.0.0
+mcp:
+  # 仅开发环境允许连接明确指定的本机 MCP Server。
+  allow_local_endpoints: true
 
 server:
   host: 0.0.0.0

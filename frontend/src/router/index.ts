@@ -11,6 +11,8 @@ import Dashboard from '@/views/dashboard/Index.vue'
 import Providers from '@/views/model-center/Providers.vue'
 import Models from '@/views/model-center/Models.vue'
 import ChatPlayground from '@/views/model-center/ChatPlayground.vue'
+import MCPServers from '@/views/mcp/MCPServers.vue'
+import MCPTools from '@/views/mcp/MCPTools.vue'
 
 import { useUserStore } from '@/stores/user'
 
@@ -109,6 +111,24 @@ const router = createRouter({
                     meta: {
                         title: '知识库',
                         permission: 'knowledge:read',
+                    },
+                },
+                {
+                    path: 'mcp/servers',
+                    name: 'MCPServers',
+                    component: MCPServers,
+                    meta: {
+                        title: 'MCP 工具中心',
+                        permission: 'mcp:server:read',
+                    },
+                },
+                {
+                    path: 'mcp/servers/:serverId/tools',
+                    name: 'MCPTools',
+                    component: MCPTools,
+                    meta: {
+                        title: 'MCP Tool 管理',
+                        permission: 'mcp:tool:read',
                     },
                 },
                 {

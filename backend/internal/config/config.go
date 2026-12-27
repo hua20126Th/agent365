@@ -16,6 +16,12 @@ type Config struct {
 	Auth     AuthConfig     `mapstructure:"auth"`
 	Security SecurityConfig `mapstructure:"security"`
 	Qdrant   QdrantConfig   `mapstructure:"qdrant"`
+	MCP      MCPConfig      `mapstructure:"mcp"`
+}
+
+// MCPConfig MCP 服务配置。
+type MCPConfig struct {
+	AllowLocalEndpoints bool `mapstructure:"allow_local_endpoints"`
 }
 
 type QdrantConfig struct {
@@ -91,7 +97,7 @@ func Load(path string) (*Config, error) {
 		"mysql.max_open_conns", "mysql.conn_max_lifetime",
 		"redis.host", "redis.port", "redis.password", "redis.db", "redis.pool_size",
 		"log.level", "log.encoding",
-		"auth.jwt_secret",
+		"auth.jwt_secret", "mcp.allow_local_endpoints",
 	}
 	for _, key := range keys {
 		if err := v.BindEnv(key); err != nil {

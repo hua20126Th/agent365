@@ -24,6 +24,10 @@ const canViewKnowledge = computed(() =>
   userStore.hasPermission('knowledge:read'),
 )
 
+const canViewMCP = computed(() =>
+  userStore.hasPermission('mcp:server:read'),
+)
+
 const canViewAgents = computed(() =>
   userStore.hasPermission('agent:read'),
 )
@@ -44,7 +48,8 @@ const canViewRoles = computed(() =>
 const showAIPlatformMenu = computed(() =>
   canViewModel.value ||
   canViewKnowledge.value ||
-  canViewAgents.value,
+  canViewAgents.value ||
+  canViewMCP.value,
 )
 
 // 系统管理菜单是否至少有一个可访问页面
@@ -150,6 +155,13 @@ function handleLogout() {
               index="/knowledge"
             >
               知识库
+            </el-menu-item>
+
+            <el-menu-item
+              v-if="canViewMCP"
+              index="/mcp/servers"
+            >
+              MCP 工具中心
             </el-menu-item>
 
             <el-menu-item
