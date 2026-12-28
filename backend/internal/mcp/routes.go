@@ -25,6 +25,7 @@ func RegisterRoutes(
 	repo := NewRepository(db)
 	service := NewService(repo, cipher)
 	handler := NewHandler(service)
+	handler.SetExecutionLogRepository(repo)
 	mcpClient := NewMCPClient(cipher)
 
 	// 只有 development 环境明确开启配置时，才允许使用本地开发连接策略。
@@ -91,6 +92,13 @@ func RegisterRoutes(
 		"/servers/:server_id/tools/:id/execute",
 		middleware.Permission(checker, "mcp:tool:invoke"),
 		handler.ExecuteTool,
+	)
+
+	// MCP Tool 执行历史
+	routes.GET(
+		"/executions",
+		middleware.Permission(checker, "mcp:execution:read"),
+		handler.ListExecutions,
 	)
 
 	return nil

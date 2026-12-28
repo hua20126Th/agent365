@@ -420,8 +420,8 @@ func TestExecutorTimeout(t *testing.T) {
 
 	elapsed := time.Since(start)
 
-	if !errors.Is(err, ErrToolExecutionFailed) {
-		t.Fatalf("expected ErrToolExecutionFailed, got %v", err)
+	if !errors.Is(err, ErrToolExecutionTimeout) {
+		t.Fatalf("expected ErrToolExecutionTimeout, got %v", err)
 	}
 
 	select {

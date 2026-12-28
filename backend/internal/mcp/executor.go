@@ -22,6 +22,7 @@ const (
 
 var (
 	ErrToolExecutionFailed  = errors.New("MCP Tool 执行失败")
+	ErrToolExecutionTimeout = errors.New("MCP Tool 执行超时")
 	ErrInvalidToolArguments = errors.New("MCP Tool 参数无效")
 	ErrToolResultTooLarge   = errors.New("MCP Tool 执行结果超过大小限制")
 )
@@ -134,6 +135,11 @@ func (e *Executor) Execute(
 	)
 	if err != nil {
 		// 不向 API 暴露底层连接错误或远端错误详情。
+		// 通过执行上下文判断是否触发了超时。
+		if isMCPExecutionTimeout(executionCtx.Err()) {
+			return nil, ErrToolExecutionTimeout
+		}
+
 		return nil, ErrToolExecutionFailed
 	}
 

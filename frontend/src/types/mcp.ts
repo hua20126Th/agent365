@@ -1,7 +1,7 @@
 
 /**
  * Agent 365 MCP Tool Center 类型定义
- * 与 backend/internal/mcp/model.go 保持一致。
+ * 与 backend/internal/mcp 保持一致。
  */
 
 // =========================
@@ -30,7 +30,7 @@ export type MCPTransportType = 'streamable_http'
 export type MCPAuthType = 'none' | 'bearer' | 'api_key'
 
 // =========================
-// JSON Schema
+// MCP JSON Schema
 // =========================
 
 export interface MCPJsonSchema {
@@ -177,3 +177,43 @@ export interface MCPExecuteToolResult {
     structured_content?: Record<string, unknown> | unknown[]
     is_error: boolean
 }
+
+// =========================
+// MCP Tool 执行审计历史
+// =========================
+
+/** MCP Tool 执行状态 */
+export const MCP_EXECUTION_STATUS = {
+    SUCCESS: 1,
+    FAILED: 2,
+    TIMEOUT: 3,
+} as const
+
+export type MCPExecutionStatus =
+    (typeof MCP_EXECUTION_STATUS)[keyof typeof MCP_EXECUTION_STATUS]
+
+/** MCP Tool 执行审计记录 */
+export interface MCPExecutionLog {
+    id: number
+    tenant_id: number
+    user_id: number
+    server_id: number
+    server_name: string
+    tool_id: number
+    tool_name: string
+    status: MCPExecutionStatus
+    duration_ms: number
+    error_message: string
+    created_at: string
+}
+
+/** MCP 执行历史查询参数 */
+export interface MCPExecutionQuery extends MCPPaginationParams {
+    server_id?: number
+    tool_id?: number
+    status?: MCPExecutionStatus
+}
+
+/** MCP 执行历史分页结果 */
+export type MCPExecutionListResult =
+    MCPPaginationResult<MCPExecutionLog>

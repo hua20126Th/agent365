@@ -13,6 +13,8 @@ import type {
     MCPTool,
     MCPExecuteToolRequest,
     MCPExecuteToolResult,
+    MCPExecutionQuery,
+    MCPExecutionListResult,
 } from '@/types/mcp'
 
 // =========================
@@ -141,5 +143,19 @@ export function executeMCPToolApi(
     return request.post<MCPExecuteToolResult>(
         `/mcp/servers/${serverId}/tools/${toolId}/execute`,
         data,
+    )
+}
+
+// =========================
+// MCP Tool 执行审计历史
+// =========================
+
+/** 获取 MCP Tool 执行审计历史 */
+export function getMCPExecutionListApi(
+    params?: MCPExecutionQuery,
+) {
+    return request.get<MCPExecutionListResult>(
+        '/mcp/executions',
+        { params },
     )
 }

@@ -608,3 +608,120 @@ func nullableJSON(value json.RawMessage) interface{} {
 
 	return value
 }
+
+// ---------------- MCP Execution Logs ----------------
+
+// CreateExecutionLog 写入 MCP Tool 执行审计日志。
+func (r *Repository) CreateExecutionLog(
+	ctx context.Context,
+	log *ExecutionLog,
+) error {
+	if r == nil || r.db == nil || log == nil {
+		return ErrInvalidInput
+	}
+
+	if log.TenantID == 0 ||
+		log.UserID == 0 ||
+		log.ServerID == 0 ||
+		log.ToolID == 0 {
+		return ErrInvalidInput
+	}
+
+	if log.Status < ExecutionStatusSuccess ||
+		log.Status > ExecutionStatusTimeout {
+		return ErrInvalidInput
+	}
+
+	return r.db.WithContext(ctx).Create(log).Error
+}
+
+// executionLogQueryBuilder 构建统一的执行日志筛选条件。
+// 列表查询和总数统计必须共用此方法。
+func executionLogQueryBuilder(
+	db *gorm.DB,
+	query ExecutionLogQuery,
+) *gorm.DB {
+	tx := db.Model(&ExecutionLog{}).
+		Where("tenant_id = ?", query.TenantID)
+
+	if query.ServerID > 0 {
+		tx = tx.Where("server_id = ?", query.ServerID)
+	}
+
+	if query.ToolID > 0 {
+		tx = tx.Where("tool_id = ?", query.ToolID)
+	}
+
+	if query.Status != nil {
+		tx = tx.Where("status = ?", *query.Status)
+	}
+
+	return tx
+}
+
+// normalizeExecutionLogPagination 统一处理分页参数。
+func normalizeExecutionLogPagination(query *ExecutionLogQuery) {
+	if query.Offset < 0 {
+		query.Offset = 0
+	}
+
+	if query.Limit <= 0 {
+		query.Limit = 20
+	}
+
+	if query.Limit > 100 {
+		query.Limit = 100
+	}
+}
+
+// ListExecutionLogs 分页查询 MCP Tool 执行审计日志。
+func (r *Repository) ListExecutionLogs(
+	ctx context.Context,
+	query ExecutionLogQuery,
+) ([]ExecutionLog, error) {
+	if r == nil || r.db == nil || query.TenantID == 0 {
+		return nil, ErrInvalidInput
+	}
+
+	normalizeExecutionLogPagination(&query)
+
+	var logs []ExecutionLog
+
+	err := executionLogQueryBuilder(
+		r.db.WithContext(ctx),
+		query,
+	).
+		Order("id DESC").
+		Offset(query.Offset).
+		Limit(query.Limit).
+		Find(&logs).Error
+
+	if err != nil {
+		return nil, err
+	}
+
+	if logs == nil {
+		logs = make([]ExecutionLog, 0)
+	}
+
+	return logs, nil
+}
+
+// CountExecutionLogs 统计符合筛选条件的执行审计日志总数。
+func (r *Repository) CountExecutionLogs(
+	ctx context.Context,
+	query ExecutionLogQuery,
+) (int64, error) {
+	if r == nil || r.db == nil || query.TenantID == 0 {
+		return 0, ErrInvalidInput
+	}
+
+	var total int64
+
+	err := executionLogQueryBuilder(
+		r.db.WithContext(ctx),
+		query,
+	).Count(&total).Error
+
+	return total, err
+}

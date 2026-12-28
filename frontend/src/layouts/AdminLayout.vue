@@ -28,6 +28,10 @@ const canViewMCP = computed(() =>
   userStore.hasPermission('mcp:server:read'),
 )
 
+const canViewMCPExecutions = computed(() =>
+    userStore.hasPermission('mcp:execution:read'),
+)
+
 const canViewAgents = computed(() =>
   userStore.hasPermission('agent:read'),
 )
@@ -49,7 +53,8 @@ const showAIPlatformMenu = computed(() =>
   canViewModel.value ||
   canViewKnowledge.value ||
   canViewAgents.value ||
-  canViewMCP.value,
+  canViewMCP.value ||
+  canViewMCPExecutions.value,
 )
 
 // 系统管理菜单是否至少有一个可访问页面
@@ -163,7 +168,12 @@ function handleLogout() {
             >
               MCP 工具中心
             </el-menu-item>
-
+            <el-menu-item
+                v-if="canViewMCPExecutions"
+                index="/mcp/executions"
+            >
+                MCP 执行历史
+            </el-menu-item>
             <el-menu-item
               v-if="canViewAgents"
               index="/agents"
