@@ -1,22 +1,23 @@
 package server
 
 import (
-	"agent-365/backend/internal/department"
-	"agent-365/backend/internal/invitation"
-	"agent-365/backend/internal/mcp"
-	"agent-365/backend/internal/modelcenter"
-	"agent-365/backend/internal/user"
 	"context"
 	"errors"
 	"time"
 
+	"agent-365/backend/internal/agent"
 	"agent-365/backend/internal/config"
+	"agent-365/backend/internal/department"
 	"agent-365/backend/internal/handler"
 	"agent-365/backend/internal/identity"
+	"agent-365/backend/internal/invitation"
 	"agent-365/backend/internal/knowledge"
+	"agent-365/backend/internal/mcp"
 	"agent-365/backend/internal/middleware"
+	"agent-365/backend/internal/modelcenter"
 	"agent-365/backend/internal/qdrant"
 	"agent-365/backend/internal/rbac"
+	"agent-365/backend/internal/user"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -28,7 +29,7 @@ type modelCenterEmbeddingResolver struct {
 	service *modelcenter.Service
 }
 
-// knowledgeRAGRetriever 将 knowledge 检索服务适配为 modelcenter 接口。
+// knowledgeRAGRetriever 将 Knowledge 检索服务适配为 Model Center 接口。
 type knowledgeRAGRetriever struct {
 	service *knowledge.RetrievalService
 }
@@ -100,18 +101,28 @@ func (r modelCenterEmbeddingResolver) ResolveEmbeddingModel(
 	}, nil
 }
 
-func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *redis.Client) (*gin.Engine, error) {
+func NewRouter(
+	cfg *config.Config,
+	log *zap.Logger,
+	db *gorm.DB,
+	redisClient *redis.Client,
+) (*gin.Engine, error) {
 	if cfg.App.Env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
 		gin.SetMode(gin.DebugMode)
 	}
+
 	if len(cfg.Auth.JWTSecret) < 32 {
 		return nil, errors.New("auth.jwt_secret must be at least 32 characters")
 	}
 
 	router := gin.New()
-	router.Use(middleware.RequestID(), middleware.Recovery(log), middleware.Logger(log))
+	router.Use(
+		middleware.RequestID(),
+		middleware.Recovery(log),
+		middleware.Logger(log),
+	)
 
 	health := handler.NewHealthHandler(db, redisClient)
 	router.GET("/health/live", health.Live)
@@ -121,11 +132,12 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 	v1.GET("/ping", func(c *gin.Context) {
 		c.JSON(200, gin.H{"message": "Agent 365 API is working"})
 	})
+
 	if err := identity.RegisterRoutes(v1, db, cfg.Auth.JWTSecret); err != nil {
 		return nil, err
 	}
 
-	// All routes in this group require a valid Day 3 JWT.
+	// 所有业务路由均要求有效 JWT。
 	authenticated := v1.Group("")
 	authenticated.Use(
 		identity.AuthMiddleware([]byte(cfg.Auth.JWTSecret)),
@@ -144,19 +156,57 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 	// Invitation Management
 	invitation.RegisterRoutes(authenticated, db, rbacService)
 
+	// Department Management
 	department.RegisterRoutes(authenticated, db, rbacService)
 
-	// Model Center
-	if err := modelcenter.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
+	// =========================================================
+	// Shared Model Center Service
+	// 整个 Server 只创建一个 Model Center Service。
+	// =========================================================
+
+	cipher, err := modelcenter.NewAESGCMFromConfig(cfg.Security)
+	if err != nil {
 		return nil, err
 	}
+
+	modelService := modelcenter.NewService(
+		modelcenter.NewRepository(db),
+		cipher,
+	)
+
+	// Model Center CRUD / Runtime / Chat Routes
+	if err := modelcenter.RegisterRoutesWithService(
+		authenticated,
+		db,
+		rbacService,
+		modelService,
+	); err != nil {
+		return nil, err
+	}
+
+	// Agent CRUD Routes
+	// Agent Service 复用共享的 Model Center Service。
+	agent.RegisterRoutes(
+		authenticated,
+		db,
+		rbacService,
+		modelService,
+	)
 
 	// MCP Tool Center
-	if err := mcp.RegisterRoutes(authenticated, db, rbacService, cfg); err != nil {
+	if err := mcp.RegisterRoutes(
+		authenticated,
+		db,
+		rbacService,
+		cfg,
+	); err != nil {
 		return nil, err
 	}
 
+	// =========================================================
 	// Qdrant Client
+	// =========================================================
+
 	qdrantClient, err := qdrant.NewClient(qdrant.Config{
 		URL:        cfg.Qdrant.URL,
 		Collection: cfg.Qdrant.Collection,
@@ -180,21 +230,13 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 		return nil, err
 	}
 
-	// 构造现有模型中心 Runtime。
-	// 使用现有租户 Provider 配置、加密 API Key 和默认 Embedding 模型。
-	cipher, err := modelcenter.NewAESGCMFromConfig(cfg.Security)
-	if err != nil {
-		return nil, err
-	}
-
-	modelService := modelcenter.NewService(
-		modelcenter.NewRepository(db),
-		cipher,
-	)
+	// =========================================================
+	// Embedding Runtime
+	// 使用共享 Model Center Service。
+	// =========================================================
 
 	embeddingRuntime := modelcenter.NewEmbeddingRuntimeService(modelService)
 
-	// 将 Runtime 适配为知识库模块使用的 EmbeddingFunc。
 	embeddingFunc := func(
 		ctx context.Context,
 		tenantID uint64,
@@ -216,21 +258,19 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 		return response.Vectors, nil
 	}
 
-	// 创建向量化服务。
+	// =========================================================
+	// Knowledge Runtime
+	// =========================================================
+
 	vectorizationService := knowledge.NewVectorizationService(
 		db,
 		qdrantClient,
 		embeddingFunc,
 	)
 
-	// 创建知识库 Repository。
 	knowledgeRepo := knowledge.NewRepository(db)
-
-	// 创建 Chunk Repository。
 	chunkRepo := knowledge.NewChunkRepository(db)
 
-	// 创建向量检索服务。
-	// 检索时根据知识库自动读取 EmbeddingModelID。
 	retrievalService := knowledge.NewRetrievalService(
 		knowledgeRepo,
 		chunkRepo,
@@ -238,7 +278,7 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 		embeddingFunc,
 	)
 
-	// 注册知识库路由，保留原有功能。
+	// Knowledge Routes
 	knowledge.RegisterRoutesWithModelBinding(
 		authenticated,
 		db,
@@ -250,7 +290,7 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 		},
 	)
 
-	// 注册 RAG Chat 路由。
+	// RAG Chat Routes
 	modelcenter.RegisterRAGChatRoutes(
 		authenticated,
 		db,
@@ -260,5 +300,6 @@ func NewRouter(cfg *config.Config, log *zap.Logger, db *gorm.DB, redisClient *re
 			service: retrievalService,
 		},
 	)
+
 	return router, nil
 }
